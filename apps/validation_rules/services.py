@@ -168,6 +168,34 @@ def approve_configuration(
     return configuration, version
 
 
+def modify_configuration(
+    user: AbstractBaseUser,
+    configuration_id: uuid.UUID,
+    description: str,
+) -> UserValidationConfiguration:
+    """Store a revised description so the rule can be interpreted again.
+
+    An open draft is updated in place. Any interpreted version stays in history
+    and a new draft becomes current. This does not compile or execute the text.
+    """
+
+    with transaction.atomic():
+        configuration, current = _lock_owned_configuration(user, configuration_id)
+        if current.status == ValidationConfigurationStatus.DRAFT:
+            current.description = description
+            current.save(update_fields=["description", "updated_at"])
+            configuration.current_version = current
+            return configuration
+        version = ValidationConfigurationVersion.objects.create(
+            configuration=configuration,
+            version=current.version + 1,
+            description=description,
+        )
+        configuration.current_version = version
+        configuration.save(update_fields=["current_version", "updated_at"])
+    return configuration
+
+
 def reject_configuration(
     user: AbstractBaseUser, configuration_id: uuid.UUID
 ) -> tuple[UserValidationConfiguration, ValidationConfigurationVersion]:

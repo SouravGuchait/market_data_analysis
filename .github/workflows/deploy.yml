@@ -1,0 +1,153 @@
+# Deploys main after the CI workflow succeeds.
+# GitHub pauses this job until a required reviewer approves the
+# "production" environment. That approval is the manual click.
+#
+# GitHub must contain:
+#   Environment: production
+#     Required reviewers: at least one person
+#     Deployment branches: main
+#     Secret: AWS_DEPLOY_ROLE_ARN
+# Do not store AWS access keys, database passwords, or broker passwords.
+
+name: Market Data AWS Deployment
+
+on:
+  workflow_run:
+    workflows:
+      - CI
+    types:
+      - completed
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+  actions: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Production Deployment
+    if: >
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment:
+      name: production
+      url: http://market-data-alb-999829056.eu-north-1.elb.amazonaws.com
+    env:
+      AWS_REGION: eu-north-1
+      ECR_REGISTRY: 463265697930.dkr.ecr.eu-north-1.amazonaws.com
+      ECS_CLUSTER: market-data-cluster
+      WEB_SERVICE: market-data-web
+      CELERY_SERVICE: market-data-celery
+      HEALTH_URL: http://market-data-alb-999829056.eu-north-1.elb.amazonaws.com/nginx-health
+      IMAGE_TAG: ${{ github.event.workflow_run.head_sha || github.sha }}
+    steps:
+      - name: Checkout tested commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Record commit
+        run: echo "Deploying commit ${IMAGE_TAG}"
+
+      - name: Require a successful CI run for a manual dispatch
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          passed="$(gh run list --workflow ci.yml --commit "$IMAGE_TAG" --limit 20 \
+            --json conclusion,status,headBranch \
+            --jq '[.[] | select(.status=="completed" and .conclusion=="success" and .headBranch=="main")] | length')"
+          if [ "$passed" = "0" ]; then
+            echo "CI has not passed for ${IMAGE_TAG} on main."
+            exit 1
+          fi
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push commit-tagged images
+        run: |
+          set -euo pipefail
+          docker build --tag "$ECR_REGISTRY/market-data-web:$IMAGE_TAG" .
+          docker build --tag "$ECR_REGISTRY/market-data-nginx:$IMAGE_TAG" ./nginx
+          docker push "$ECR_REGISTRY/market-data-web:$IMAGE_TAG"
+          docker push "$ECR_REGISTRY/market-data-nginx:$IMAGE_TAG"
+
+      - name: Register task definition revisions
+        run: |
+          set -euo pipefail
+          app_image="$ECR_REGISTRY/market-data-web:$IMAGE_TAG"
+          nginx_image="$ECR_REGISTRY/market-data-nginx:$IMAGE_TAG"
+          strip='del(.taskDefinitionArn,.revision,.status,.requiresAttributes,.compatibilities,.registeredAt,.registeredBy)'
+
+          aws ecs describe-task-definition --task-definition "$WEB_SERVICE" --query taskDefinition \
+            | jq "$strip | .containerDefinitions |= map(if .name == \"nginx\" then .image = \"$nginx_image\" else .image = \"$app_image\" end)" \
+            > /tmp/web-task.json
+          aws ecs describe-task-definition --task-definition "$CELERY_SERVICE" --query taskDefinition \
+            | jq "$strip | .containerDefinitions |= map(.image = \"$app_image\")" \
+            > /tmp/celery-task.json
+          jq "$strip | .family = \"market-data-migrate\" | .containerDefinitions |= map(select(.name == \"django\")) | .containerDefinitions[0].image = \"$app_image\" | .containerDefinitions[0].command = [\"python\",\"manage.py\",\"migrate\",\"--noinput\"] | .containerDefinitions[0] |= del(.healthCheck,.portMappings,.dependsOn)" \
+            /tmp/web-task.json > /tmp/migrate-task.json
+
+          web_arn="$(aws ecs register-task-definition --cli-input-json file:///tmp/web-task.json --query taskDefinition.taskDefinitionArn --output text)"
+          celery_arn="$(aws ecs register-task-definition --cli-input-json file:///tmp/celery-task.json --query taskDefinition.taskDefinitionArn --output text)"
+          migrate_arn="$(aws ecs register-task-definition --cli-input-json file:///tmp/migrate-task.json --query taskDefinition.taskDefinitionArn --output text)"
+          echo "WEB_TASK_ARN=$web_arn" >> "$GITHUB_ENV"
+          echo "CELERY_TASK_ARN=$celery_arn" >> "$GITHUB_ENV"
+          echo "MIGRATE_TASK_ARN=$migrate_arn" >> "$GITHUB_ENV"
+          echo "Registered web $web_arn"
+          echo "Registered celery $celery_arn"
+
+      - name: Run database migration
+        run: |
+          set -euo pipefail
+          network="$(aws ecs describe-services --cluster "$ECS_CLUSTER" --services "$WEB_SERVICE" --query 'services[0].networkConfiguration' --output json)"
+          task_arn="$(aws ecs run-task \
+            --cluster "$ECS_CLUSTER" \
+            --launch-type FARGATE \
+            --task-definition "$MIGRATE_TASK_ARN" \
+            --network-configuration "$network" \
+            --started-by "gha-${IMAGE_TAG:0:12}" \
+            --query 'tasks[0].taskArn' --output text)"
+          echo "Migration task $task_arn"
+          aws ecs wait tasks-stopped --cluster "$ECS_CLUSTER" --tasks "$task_arn"
+          code="$(aws ecs describe-tasks --cluster "$ECS_CLUSTER" --tasks "$task_arn" --query 'tasks[0].containers[0].exitCode' --output text)"
+          if [ "$code" != "0" ]; then
+            aws ecs describe-tasks --cluster "$ECS_CLUSTER" --tasks "$task_arn" \
+              --query 'tasks[0].{stopped:stoppedReason,containers:containers[].{name:name,exit:exitCode,reason:reason}}'
+            echo "Migration failed with exit code $code"
+            exit 1
+          fi
+
+      - name: Update ECS services
+        run: |
+          set -euo pipefail
+          aws ecs update-service --cluster "$ECS_CLUSTER" --service "$WEB_SERVICE" --task-definition "$WEB_TASK_ARN" >/dev/null
+          aws ecs update-service --cluster "$ECS_CLUSTER" --service "$CELERY_SERVICE" --task-definition "$CELERY_TASK_ARN" >/dev/null
+          aws ecs wait services-stable --cluster "$ECS_CLUSTER" --services "$WEB_SERVICE" "$CELERY_SERVICE"
+
+      - name: Verify load balancer health
+        run: |
+          set -euo pipefail
+          body="$(curl --fail --silent --show-error --max-time 20 "$HEALTH_URL")"
+          echo "$body"
+          printf '%s' "$body" | grep -q ok

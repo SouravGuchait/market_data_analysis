@@ -46,6 +46,13 @@ def reject_url(configuration_id: uuid.UUID | str) -> str:
     )
 
 
+def modify_url(configuration_id: uuid.UUID | str) -> str:
+    return reverse(
+        "validation_rules:validation-rule-modify",
+        kwargs={"configuration_id": configuration_id},
+    )
+
+
 def draft_payload(asset_type: str = "ohlcv") -> dict[str, str]:
     return {"asset_type": asset_type, "description": "close must be greater than zero"}
 
@@ -192,7 +199,7 @@ def test_schema_returns_asset_specific_allowlist(auth_client) -> None:
 
 
 @pytest.mark.django_db
-def test_manual_import_is_staff_only_and_owner_scoped(
+def test_manual_import_is_owner_scoped(
     auth_client,
     staff_auth_client,
     user: User,
@@ -200,22 +207,23 @@ def test_manual_import_is_staff_only_and_owner_scoped(
     created = create_draft(auth_client)
     configuration_id = created.json()["data"]["id"]
 
-    ordinary_response = auth_client.post(
+    imported = auth_client.post(
         compiled_config_url(configuration_id),
         compiled_payload(),
         format="json",
     )
-    staff_foreign_response = staff_auth_client.post(
+    foreign_response = staff_auth_client.post(
         compiled_config_url(configuration_id),
         compiled_payload(),
         format="json",
     )
 
-    assert ordinary_response.status_code == 403
-    assert staff_foreign_response.status_code == 404
+    assert imported.status_code == 200
+    assert foreign_response.status_code == 404
     current = UserValidationConfiguration.objects.get(user=user).current_version
     assert current is not None
-    assert current.status == ValidationConfigurationStatus.DRAFT
+    assert current.status == ValidationConfigurationStatus.NEEDS_REVIEW
+    assert current.compiled_config == compiled_payload()
 
 
 @pytest.mark.django_db
@@ -386,6 +394,157 @@ def test_pending_review_must_be_rejected_before_edit(staff_auth_client) -> None:
         format="json",
     )
     assert response.status_code == 409
+
+
+@pytest.mark.django_db
+def test_modify_requires_authentication_and_owner(
+    api_client, staff_auth_client, auth_client
+) -> None:
+    created = create_draft(staff_auth_client)
+    configuration_id = created.json()["data"]["id"]
+    assert (
+        staff_auth_client.post(
+            compiled_config_url(configuration_id),
+            compiled_payload(),
+            format="json",
+        ).status_code
+        == 200
+    )
+
+    anonymous = api_client.post(
+        modify_url(configuration_id),
+        {"description": "try again"},
+        format="json",
+    )
+    foreign = auth_client.post(
+        modify_url(configuration_id),
+        {"description": "try again"},
+        format="json",
+    )
+
+    assert anonymous.status_code == 401
+    assert foreign.status_code == 404
+
+
+@pytest.mark.django_db
+def test_modify_after_review_starts_a_new_draft_and_keeps_the_interpretation(
+    staff_auth_client,
+    staff_user: User,
+) -> None:
+    created = create_draft(staff_auth_client)
+    configuration_id = created.json()["data"]["id"]
+    assert (
+        staff_auth_client.post(
+            compiled_config_url(configuration_id),
+            compiled_payload(),
+            format="json",
+        ).status_code
+        == 200
+    )
+
+    response = staff_auth_client.post(
+        modify_url(configuration_id),
+        {"description": "volume must be positive and high must be at least low"},
+        format="json",
+    )
+
+    assert response.status_code == 200
+    current = response.json()["data"]["current_version"]
+    assert current["status"] == ValidationConfigurationStatus.DRAFT
+    assert current["version"] == 2
+    assert current["compiled_config"] is None
+    assert current["description"] == "volume must be positive and high must be at least low"
+    prior = ValidationConfigurationVersion.objects.get(version=1)
+    assert prior.status == ValidationConfigurationStatus.NEEDS_REVIEW
+    assert prior.compiled_config == compiled_payload()
+    event = AuditEvent.objects.get(
+        actor=staff_user,
+        action=AuditAction.VALIDATION_CONFIGURATION_MODIFIED,
+    )
+    assert event.resource_type == AuditResourceType.VALIDATION_CONFIGURATION
+
+
+@pytest.mark.django_db
+def test_modify_draft_updates_description_without_a_new_version(auth_client) -> None:
+    created = create_draft(auth_client)
+    configuration_id = created.json()["data"]["id"]
+
+    response = auth_client.post(
+        modify_url(configuration_id),
+        {"description": "close must stay positive"},
+        format="json",
+    )
+
+    assert response.status_code == 200
+    current = response.json()["data"]["current_version"]
+    assert current["version"] == 1
+    assert current["status"] == ValidationConfigurationStatus.DRAFT
+    assert current["description"] == "close must stay positive"
+    assert ValidationConfigurationVersion.objects.count() == 1
+
+
+@pytest.mark.django_db
+def test_modify_approved_version_leaves_it_immutable(staff_auth_client) -> None:
+    created = create_draft(staff_auth_client)
+    configuration_id = created.json()["data"]["id"]
+    assert (
+        staff_auth_client.post(
+            compiled_config_url(configuration_id),
+            compiled_payload(),
+            format="json",
+        ).status_code
+        == 200
+    )
+    assert (
+        staff_auth_client.post(approve_url(configuration_id), {}, format="json").status_code == 200
+    )
+
+    response = staff_auth_client.post(
+        modify_url(configuration_id),
+        {"description": "interpret this differently"},
+        format="json",
+    )
+
+    assert response.status_code == 200
+    assert response.json()["data"]["current_version"]["version"] == 2
+    assert (
+        response.json()["data"]["current_version"]["status"] == ValidationConfigurationStatus.DRAFT
+    )
+    approved = ValidationConfigurationVersion.objects.get(version=1)
+    assert approved.status == ValidationConfigurationStatus.APPROVED
+    assert approved.compiled_config == compiled_payload()
+
+
+@pytest.mark.django_db
+def test_modify_rejected_version_can_be_interpreted_again(staff_auth_client) -> None:
+    created = create_draft(staff_auth_client)
+    configuration_id = created.json()["data"]["id"]
+    assert (
+        staff_auth_client.post(
+            compiled_config_url(configuration_id),
+            compiled_payload(),
+            format="json",
+        ).status_code
+        == 200
+    )
+    assert (
+        staff_auth_client.post(reject_url(configuration_id), {}, format="json").status_code == 200
+    )
+
+    response = staff_auth_client.post(
+        modify_url(configuration_id),
+        {"description": "second attempt"},
+        format="json",
+    )
+
+    assert response.status_code == 200
+    assert (
+        response.json()["data"]["current_version"]["status"] == ValidationConfigurationStatus.DRAFT
+    )
+    assert response.json()["data"]["current_version"]["compiled_config"] is None
+    assert ValidationConfigurationVersion.objects.get(version=1).status == (
+        ValidationConfigurationStatus.REJECTED
+    )
 
 
 @pytest.mark.django_db

@@ -106,7 +106,6 @@ os.environ.setdefault(
 )
 os.environ.setdefault("CELERY_RESULT_BACKEND", "rpc://")
 os.environ["LOG_FILE_ENABLED"] = "False"
-os.environ["ENABLE_VALIDATION_RULES"] = "True"
 os.environ.setdefault("INGESTION_LOCAL_ROOT", "data/integration-ingestion")
 os.environ.setdefault("INGESTION_SYSTEM_ROOT", "data/integration-system")
 

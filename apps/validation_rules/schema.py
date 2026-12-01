@@ -74,6 +74,15 @@ OPERATOR_MEANINGS = {
 }
 
 
+def asset_type_for_data_type(data_type: str) -> str | None:
+    """Return the validation asset type for one ingestion data type."""
+
+    for asset_type, mapped in ASSET_TYPE_DATA_TYPES.items():
+        if mapped == data_type:
+            return asset_type
+    return None
+
+
 def schema_for_asset_type(asset_type: str) -> dict[str, object]:
     """Return allowed fields and operators for one canonical ingestion asset."""
 

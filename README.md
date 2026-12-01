@@ -422,6 +422,14 @@ python scripts/generate_market_data.py --symbols 10 --exponent 4 --ticks-per-day
 
 That command writes a new clean daily file and a new tick file. Import those. The earlier tick file, with `ACME-2024-01-02-0000` and the rest, stays a duplicate run.
 
+To generate files for the authenticated user's portfolio, pass that user's JWT access token. The token is the `access` value returned by `POST /api/v1/auth/login/`. Set `MDA_ACCESS_TOKEN` or pass `--access-token`. A missing, expired, or otherwise invalid token stops the script with `not authenticated`. `--instruments` is how many of that portfolio's instruments to include. The portfolio is created when the name is new for that user, and missing instruments are attached only to that user. Each run picks a new random seed unless `--seed` is set, and the first trading day is the next weekday after stored candles, stored trades, and files already generated for those symbols.
+
+```bash
+python scripts/generate_portfolio_market_data.py \
+  --access-token "$MDA_ACCESS_TOKEN" --portfolio "Core book" --instruments 5 \
+  --exponent 3 --ticks-per-day 20 --formats csv --no-dirty
+```
+
 Administrative rules are configured in Django admin or the ORM. A rule stores
 its storage backend, relative location under `INGESTION_LOCAL_ROOT`, glob
 pattern, scan interval, stability policy, schema/instrument/exchange mappings,
@@ -727,6 +735,9 @@ before the next chunk is read.
 | Finalize | `SUCCESS` / `PARTIAL_SUCCESS` / `FAILED` from counters |
 | Audit | Started, completed, partial, failed, retry requested/exhausted |
 
+Files owned by an authenticated user stop after staging when that user has no
+approved validation rules for the asset type. See Feature 022.
+
 Duplicate policy: identical OHLCV rows count as duplicates; conflicting OHLCV
 values become rejections (never silent overwrite). Trade dedupe prefers
 exchange trade ID, then sequence number, then a SHA-256 fallback key. Empty
@@ -1019,11 +1030,15 @@ GET /api/v1/analytics/overview/?instrument_symbol=ACME&exchange_code=XNYS&timefr
 
 Feature 022 stores one validation configuration per user and asset type
 (`ohlcv` or `tick`), with retained versions and an auditable review lifecycle.
-Users create and edit natural-language drafts. A staff user can manually import
-a constrained JSON configuration for a configuration they own; the owner then
-approves or rejects it. Approved versions are immutable. This feature does not
-call an AI service or apply these configurations during ingestion; Feature 021
-continues to run its built-in checks.
+Users create and edit natural-language drafts. The owner can import a
+constrained JSON configuration for a configuration they own, then approve or
+reject it. Approved versions are immutable. This feature does not
+call an AI service. An authenticated user's staged chunks stay on disk until
+that user has an approved configuration with compiled rules stored in MySQL
+for the file's asset type. The worker then applies those rules together with
+the built-in row checks, inserts the surviving OHLCV or tick rows, and deletes
+the staging files. `POST /api/v1/ingestion/apply/` resumes files that are
+waiting. System scans with no owner still use only the built-in checks.
 
 | Method | Endpoint | Purpose |
 | ------ | -------- | ------- |
@@ -1032,9 +1047,10 @@ continues to run its built-in checks.
 | GET | `/api/v1/rules/schema/?asset_type=ohlcv` | Discover the server-defined columns and operators for an asset type. |
 | GET | `/api/v1/rules/{configuration_id}/` | Retrieve a configuration and its version history. |
 | PATCH | `/api/v1/rules/{configuration_id}/` | Edit its natural-language description. |
-| POST | `/api/v1/rules/{configuration_id}/compiled-config/` | Staff-only manual import for the authenticated user's configuration. |
+| POST | `/api/v1/rules/{configuration_id}/compiled-config/` | Manual import for the authenticated user's configuration. |
 | POST | `/api/v1/rules/{configuration_id}/approve/` | Approve a pending version as its owner. |
 | POST | `/api/v1/rules/{configuration_id}/reject/` | Reject a pending version as its owner. |
+| POST | `/api/v1/rules/{configuration_id}/modify/` | Revise the description so the rule can be interpreted again. |
 
 Create a draft with a natural-language description:
 
@@ -1091,12 +1107,25 @@ POST /api/v1/rules/2b6fe45a-8a91-4b3b-bcd1-22b96a718232/approve/
 POST /api/v1/rules/2b6fe45a-8a91-4b3b-bcd1-22b96a718232/reject/
 ```
 
+If the owner is not satisfied with the compiled document, `modify` stores a
+revised description and returns the configuration to draft. It does not call
+an AI service or execute the text. An open draft is edited in place. A
+reviewed, rejected, failed, or approved version is kept, and a new draft
+becomes current so the constrained JSON can be imported again.
+
+```http
+POST /api/v1/rules/2b6fe45a-8a91-4b3b-bcd1-22b96a718232/modify/
+Content-Type: application/json
+
+{
+  "description": "Volume must be positive, and high must be at least low."
+}
+```
+
 All endpoints require authentication and scope configuration reads and writes
 to the authenticated user's records. Configuration changes and review actions
-are recorded in the user audit log. The feature is disabled by default; set
-`ENABLE_VALIDATION_RULES=True` to register its models and API routes. Unit-test
-settings enable it so its test modules run; integration settings leave it off.
-No new package is required.
+are recorded in the user audit log. `/api/v1/rules/` is always mounted. No new
+package is required.
 
 ## Project layout
 
@@ -1462,8 +1491,8 @@ variable is unset, or the file is missing, dotenv loading is skipped, which is
 how Compose `env_file` and the CI image probe start. Production requires `DJANGO_SECRET_KEY`, database settings, `LOG_FILE_PATH`,
 `DJANGO_ALLOWED_HOSTS`, `DJANGO_CSRF_TRUSTED_ORIGINS`, `CACHE_URL`, and
 `CELERY_BROKER_URL`. Set `INGESTION_S3_BUCKET`, `INGESTION_S3_PREFIX`,
-and `INGESTION_S3_REGION` when S3 import is used. Set `ENABLE_VALIDATION_RULES=true`
-on the Django (and Celery) task if `/api/v1/rules/` must be served. Secure cookies and HSTS stay
+and `INGESTION_S3_REGION` when S3 import is used. `/api/v1/rules/` is part of
+the Django app and does not need a feature flag. Secure cookies and HSTS stay
 off until `DJANGO_SESSION_COOKIE_SECURE`, `DJANGO_CSRF_COOKIE_SECURE`, and
 `DJANGO_SECURE_HSTS_SECONDS` are turned on for HTTPS.
 

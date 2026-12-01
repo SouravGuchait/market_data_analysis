@@ -88,6 +88,12 @@ class ValidationConfigurationPatchSerializer(serializers.Serializer):
         return attrs
 
 
+class ValidationConfigurationModifySerializer(serializers.Serializer):
+    """Revised natural-language description for another interpretation."""
+
+    description = serializers.CharField(max_length=MAX_DESCRIPTION_LENGTH)
+
+
 class ValidationSchemaQuerySerializer(serializers.Serializer):
     """Validate the asset-type query parameter for schema discovery."""
 

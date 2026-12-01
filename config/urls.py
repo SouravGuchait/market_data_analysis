@@ -21,6 +21,7 @@ urlpatterns = [
     path(prefix + "instruments/", include("apps.instruments.urls")),
     path(prefix + "ingestion/", include("apps.ingestion.urls")),
     path(prefix + "portfolios/", include("apps.portfolios.urls")),
+    path(prefix + "rules/", include("apps.validation_rules.urls")),
     path(prefix + "analytics/", include("apps.analytics.urls")),
     path(prefix + "dashboard/", include("apps.dashboard.urls")),
     path(prefix + "market-data/", include("apps.market_data.urls")),
@@ -30,9 +31,3 @@ urlpatterns = [
     path(prefix + "health/", include("apps.common.urls"), name="health"),
     path("health", lambda request: HttpResponse("OK", content_type="text/plain")),
 ]
-
-if settings.ENABLE_VALIDATION_RULES:
-    urlpatterns.insert(
-        6,
-        path(prefix + "rules/", include("apps.validation_rules.urls")),
-    )

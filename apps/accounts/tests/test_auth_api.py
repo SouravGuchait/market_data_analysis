@@ -266,7 +266,25 @@ def test_current_user_returns_authenticated_profile(api_client, account_user):
         "id": account_user.pk,
         "username": account_user.username,
         "email": account_user.email,
+        "is_staff": False,
+        "is_superuser": False,
     }
+
+
+@pytest.mark.django_db
+def test_current_user_includes_staff_flags_for_superuser(api_client):
+    admin = User.objects.create_superuser(
+        username="admin",
+        email="admin@example.com",
+        password=STRONG_PASSWORD,
+    )
+    authenticate(api_client, admin)
+
+    response = api_client.get(f"{AUTH_URL}me/")
+
+    assert response.status_code == 200
+    assert response.json()["data"]["is_staff"] is True
+    assert response.json()["data"]["is_superuser"] is True
 
 
 @pytest.mark.django_db

@@ -25,6 +25,7 @@ from apps.ingestion.models import (
 )
 from apps.ingestion.persist_trades import _ParsedTrade, persist_trade_dataframe
 from apps.ingestion.tasks import process_ingestion_file
+from apps.ingestion.tests.conftest import store_approved_rules
 from apps.ingestion.worker import run_ingestion_worker
 from apps.instruments.models import Instrument
 from apps.market_data.models import DailyOHLCV, Trade
@@ -136,6 +137,20 @@ def test_daily_ohlcv_persists_and_marks_partial_success(
         ),
     )
     ingestion = _queued_ingestion(rule, path, data_type=DataType.DAILY_OHLCV, owner=owner)
+    store_approved_rules(
+        owner,
+        "ohlcv",
+        [
+            {
+                "rule_id": "positive_volume",
+                "column": "volume",
+                "operator": "greater_than",
+                "value": 0,
+                "severity": "error",
+                "message": "Volume must be positive.",
+            }
+        ],
+    )
 
     state = run_ingestion_worker(str(ingestion.pk), task_id="task-daily")
 

@@ -25,7 +25,7 @@ from apps.audit.models import AuditAction, AuditResourceType, AuditStatus
 from apps.audit.services import record_audit_event
 
 from .models import PasswordResetToken
-from .serializers import LoginSerializer, RegisterSerializer, UserSerializer
+from .serializers import CurrentUserSerializer, LoginSerializer, RegisterSerializer
 
 
 # --- THROTTLED REFRESH VIEW ---
@@ -159,7 +159,7 @@ class LogoutView(views.APIView):
 class CurrentUserView(views.APIView):
     queryset = get_user_model().objects.all()
     permission_classes = [IsAuthenticated]
-    serializer_class = UserSerializer
+    serializer_class = CurrentUserSerializer
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "user_profile"
 

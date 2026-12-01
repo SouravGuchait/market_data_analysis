@@ -7,7 +7,11 @@ import uuid
 from django.contrib.auth.base_user import AbstractBaseUser
 from django.db.models import Prefetch, QuerySet
 
-from .models import UserValidationConfiguration, ValidationConfigurationVersion
+from .models import (
+    UserValidationConfiguration,
+    ValidationConfigurationStatus,
+    ValidationConfigurationVersion,
+)
 
 
 def list_owned_configurations(user: AbstractBaseUser) -> QuerySet[UserValidationConfiguration]:
@@ -36,3 +40,22 @@ def get_owned_configuration(
             )
         )
     return queryset.filter(pk=configuration_id).first()
+
+
+def latest_approved_version(
+    user: AbstractBaseUser,
+    asset_type: str,
+) -> ValidationConfigurationVersion | None:
+    """Return the newest approved rules stored for one user and asset type."""
+
+    return (
+        ValidationConfigurationVersion.objects.filter(
+            configuration__user=user,
+            configuration__asset_type=asset_type,
+            status=ValidationConfigurationStatus.APPROVED,
+            compiled_config__isnull=False,
+        )
+        .select_related("configuration")
+        .order_by("-version", "-id")
+        .first()
+    )

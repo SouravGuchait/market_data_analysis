@@ -254,7 +254,6 @@ jobs:
       CELERY_BROKER_URL: amqp://mda_app:mda_app@127.0.0.1:5672//
       CELERY_RESULT_BACKEND: rpc://
       LOG_FILE_ENABLED: "False"
-      ENABLE_VALIDATION_RULES: "True"
       INGESTION_LOCAL_ROOT: data/integration-ingestion
       INGESTION_SYSTEM_ROOT: data/integration-system
     steps:
