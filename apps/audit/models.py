@@ -47,6 +47,10 @@ class AuditAction(models.TextChoices):
         "validation_configuration_rejected",
         "Validation configuration rejected",
     )
+    VALIDATION_CONFIGURATION_MODIFIED = (
+        "validation_configuration_modified",
+        "Validation configuration modified",
+    )
     INGESTION_STARTED = "ingestion_started", "Ingestion started"
     INGESTION_COMPLETED = "ingestion_completed", "Ingestion completed"
     INGESTION_FAILED = "ingestion_failed", "Ingestion failed"

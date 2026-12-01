@@ -10,7 +10,7 @@ from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
 from rest_framework.pagination import PageNumberPagination
-from rest_framework.permissions import IsAdminUser, IsAuthenticated
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
@@ -26,6 +26,7 @@ from .selectors import get_owned_configuration, list_owned_configurations
 from .serializers import (
     ValidationConfigurationCreateSerializer,
     ValidationConfigurationDetailReadSerializer,
+    ValidationConfigurationModifySerializer,
     ValidationConfigurationPatchSerializer,
     ValidationConfigurationReadSerializer,
     ValidationSchemaQuerySerializer,
@@ -36,6 +37,7 @@ from .services import (
     approve_configuration,
     create_configuration,
     import_compiled_config,
+    modify_configuration,
     reject_configuration,
     update_configuration,
 )
@@ -254,9 +256,9 @@ class ValidationConfigurationDetailView(APIView):
 
 
 class CompiledConfigImportView(APIView):
-    """Accept a staff-only manual JSON import for an owned draft."""
+    """Accept a manual JSON import for a draft owned by the authenticated user."""
 
-    permission_classes = [IsAuthenticated, IsAdminUser]
+    permission_classes = [IsAuthenticated]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "validation_rule_api"
 
@@ -321,6 +323,47 @@ class ValidationConfigurationApproveView(APIView):
             return _service_failure(exc)
         return success(
             "Validation configuration approved",
+            ValidationConfigurationReadSerializer(configuration).data,
+        )
+
+
+class ValidationConfigurationModifyView(APIView):
+    """Return an owned configuration to draft for another interpretation."""
+
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "validation_rule_api"
+
+    @extend_schema(
+        request=ValidationConfigurationModifySerializer,
+        responses={200: ValidationConfigurationReadSerializer},
+        tags=["validation-rules"],
+    )
+    def post(self, request: Request, configuration_id: uuid.UUID) -> Response:
+        serializer = ValidationConfigurationModifySerializer(data=request.data)
+        if not serializer.is_valid():
+            return failure("Validation failed", serializer.errors, status.HTTP_400_BAD_REQUEST)
+        description = _validated_text(_validated_mapping(serializer.validated_data), "description")
+        try:
+            with transaction.atomic():
+                configuration = modify_configuration(
+                    request.user,
+                    configuration_id,
+                    description,
+                )
+                version = configuration.current_version
+                if version is None:
+                    raise ConfigurationConflictError("Configuration has no current version.")
+                _audit_change(
+                    request,
+                    configuration,
+                    version,
+                    AuditAction.VALIDATION_CONFIGURATION_MODIFIED,
+                )
+        except (ConfigurationNotFoundError, ConfigurationConflictError, IntegrityError) as exc:
+            return _service_failure(exc)
+        return success(
+            "Validation configuration returned to draft for another interpretation",
             ValidationConfigurationReadSerializer(configuration).data,
         )
 

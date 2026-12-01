@@ -37,10 +37,17 @@ _HISTORICAL_FLOOR = datetime(1970, 1, 2, tzinfo=UTC)
 class IngestionRequestError(Exception):
     """A user request failed validation before any processing side effect."""
 
-    def __init__(self, message: str, errors: dict[str, list[str]]) -> None:
+    def __init__(
+        self,
+        message: str,
+        errors: dict[str, list[str]],
+        *,
+        status_code: int = 400,
+    ) -> None:
         super().__init__(message)
         self.message = message
         self.errors = errors
+        self.status_code = status_code
 
 
 def _request_error(field: str, detail: str) -> IngestionRequestError:

@@ -12,7 +12,6 @@ import os
 os.environ.setdefault("DJANGO_SECRET_KEY", "test-secret-key")
 os.environ.setdefault("DJANGO_ALLOWED_HOSTS", "testserver,localhost,127.0.0.1")
 os.environ["LOG_FILE_ENABLED"] = "False"
-os.environ["ENABLE_VALIDATION_RULES"] = "True"
 
 from .base import *  # noqa: E402,F403
 from .base import resolve_path  # noqa: E402

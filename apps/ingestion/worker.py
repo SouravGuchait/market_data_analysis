@@ -9,6 +9,7 @@ from django.db import OperationalError
 from django.db.utils import InterfaceError
 
 from apps.ingestion.claim import claim_ingestion
+from apps.ingestion.compiled_rules import CompiledRule, apply_compiled_rules
 from apps.ingestion.converters.types import (
     ConversionError,
     ConversionManifest,
@@ -30,6 +31,13 @@ from apps.ingestion.processing import (
     persist_empty_file_batch,
     persist_processed_chunk,
 )
+from apps.ingestion.validation_gate import (
+    hold_for_validation,
+    load_compiled_rules,
+    pin_approved_version,
+    resolve_approved_version,
+)
+from apps.validation_rules.schema import asset_type_for_data_type
 
 logger = logging.getLogger("apps.ingestion.worker")
 
@@ -50,11 +58,42 @@ def _reuse_or_stage(ingestion: Ingestion) -> ConversionManifest:
     return stage_ingestion(ingestion)
 
 
-def _process_chunks(ingestion: Ingestion) -> None:
+def _process_chunks(ingestion: Ingestion, rules: tuple[CompiledRule, ...]) -> None:
+    asset_type = asset_type_for_data_type(ingestion.data_type) or ""
     batch_number = 1
     for chunk in iter_processed_chunks(ingestion):
-        persist_processed_chunk(ingestion, batch_number, chunk)
+        prepared = apply_compiled_rules(chunk, rules, asset_type)
+        persist_processed_chunk(ingestion, batch_number, prepared)
         batch_number += 1
+
+
+def _persist_manifest(
+    ingestion: Ingestion,
+    manifest: ConversionManifest,
+    rules: tuple[CompiledRule, ...],
+) -> None:
+    persist_conversion_rejections(ingestion, list(manifest.rejections))
+    if manifest.total_chunks == 0:
+        persist_empty_file_batch(ingestion, manifest)
+        return
+    _process_chunks(ingestion, rules)
+
+
+def _execute_owned(ingestion: Ingestion, manifest: ConversionManifest) -> str:
+    version = resolve_approved_version(ingestion)
+    if version is None:
+        return hold_for_validation(ingestion, manifest)
+    pin_approved_version(ingestion, version)
+    _persist_manifest(ingestion, manifest, load_compiled_rules(version))
+    return finalize_ingestion(ingestion).state
+
+
+def _execute_claimed(ingestion: Ingestion) -> str:
+    manifest = _reuse_or_stage(ingestion)
+    if ingestion.owner is None:
+        _persist_manifest(ingestion, manifest, ())
+        return finalize_ingestion(ingestion).state
+    return _execute_owned(ingestion, manifest)
 
 
 def _current_state(ingestion: Ingestion) -> str:
@@ -64,13 +103,7 @@ def _current_state(ingestion: Ingestion) -> str:
 def _run_claimed(ingestion: Ingestion) -> str:
     audit_processing_started(ingestion)
     try:
-        manifest = _reuse_or_stage(ingestion)
-        persist_conversion_rejections(ingestion, list(manifest.rejections))
-        if manifest.total_chunks == 0:
-            persist_empty_file_batch(ingestion, manifest)
-        else:
-            _process_chunks(ingestion)
-        return finalize_ingestion(ingestion).state
+        return _execute_claimed(ingestion)
     except _PERMANENT as exc:
         handle_ingestion_failure(ingestion, exc)
         return _current_state(ingestion)
@@ -83,7 +116,7 @@ def _run_claimed(ingestion: Ingestion) -> str:
 
 
 def run_ingestion_worker(ingestion_id: str, *, task_id: str = "") -> str | None:
-    """Claim, convert, persist chunks, and finalize. Return final state."""
+    """Claim, stage, and insert rows once required validation rules are stored."""
 
     ingestion = claim_ingestion(ingestion_id, task_id=task_id)
     if ingestion is None:

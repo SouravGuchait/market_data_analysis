@@ -31,7 +31,12 @@ def get_owned_rule(owner: User, rule_id: uuid.UUID) -> IngestionRule | None:
 
 
 def list_owned_ingestions(owner: User) -> QuerySet[Ingestion]:
-    return Ingestion.objects.filter(owner=owner).select_related("rule", "storage_file")
+    return Ingestion.objects.filter(owner=owner).select_related(
+        "rule",
+        "storage_file",
+        "applied_validation_version",
+        "applied_validation_version__configuration",
+    )
 
 
 def list_owned_processing_logs(owner: User) -> QuerySet[Ingestion]:

@@ -7,10 +7,16 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
+from django.contrib.auth.models import User
 from django.core.cache import caches
 from django.utils import timezone
 
 from apps.ingestion.models import IngestionRule, StorageBackend
+from apps.validation_rules.models import (
+    UserValidationConfiguration,
+    ValidationConfigurationStatus,
+    ValidationConfigurationVersion,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -51,6 +57,41 @@ def write_file() -> Callable[[Path, str, str], Path]:
         return path
 
     return _write
+
+
+def store_approved_rules(
+    owner: User,
+    asset_type: str,
+    rules: list[dict[str, object]],
+    *,
+    description: str = "Stored validation rules.",
+    status: str = ValidationConfigurationStatus.APPROVED,
+) -> ValidationConfigurationVersion:
+    """Persist one configuration version for ingestion gate tests."""
+
+    configuration, _created = UserValidationConfiguration.objects.get_or_create(
+        user=owner,
+        asset_type=asset_type,
+    )
+    version_number = (
+        ValidationConfigurationVersion.objects.filter(configuration=configuration).count() + 1
+    )
+    version = ValidationConfigurationVersion.objects.create(
+        configuration=configuration,
+        version=version_number,
+        description=description,
+        status=status,
+        compiled_config={
+            "schema_version": 1,
+            "asset_type": asset_type,
+            "rules": rules,
+        },
+        approved_by=owner if status == ValidationConfigurationStatus.APPROVED else None,
+        approved_at=timezone.now() if status == ValidationConfigurationStatus.APPROVED else None,
+    )
+    configuration.current_version = version
+    configuration.save(update_fields=["current_version", "updated_at"])
+    return version
 
 
 @pytest.fixture

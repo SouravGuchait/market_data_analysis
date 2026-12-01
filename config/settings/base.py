@@ -85,8 +85,6 @@ SECURE_BROWSER_XSS_FILTER = True
 SECURE_CONTENT_TYPE_NOSNIFF = True
 X_FRAME_OPTIONS = "DENY"
 
-ENABLE_VALIDATION_RULES = env_bool("ENABLE_VALIDATION_RULES", default=False)
-
 INSTALLED_APPS = [
     "django.contrib.admin",
     "django.contrib.auth",
@@ -107,12 +105,10 @@ INSTALLED_APPS = [
     "apps.analytics",
     "apps.audit",
     "apps.dashboard",
+    "apps.validation_rules",
     "django_zxcvbn_password_validator",
     "storages",
 ]
-
-if ENABLE_VALIDATION_RULES:
-    INSTALLED_APPS.append("apps.validation_rules")
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
@@ -245,6 +241,7 @@ REST_FRAMEWORK = {
         "user_profile": "5/min",  # High limit for logged-in users checking profiles
         "user": "1000/hour",
         "ingestion_upload": "30/min",
+        "ingestion_apply": "30/min",
         "analytics_read": "120/min",
         "analytics_aggregate": "30/min",
         "dashboard_read": "60/min",

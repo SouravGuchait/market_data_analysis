@@ -6,6 +6,7 @@ from django.urls import path
 
 from .views import (
     ConfiguredImportView,
+    IngestionApplyView,
     IngestionDetailView,
     IngestionListView,
     IngestionLogListView,
@@ -27,6 +28,7 @@ urlpatterns = [
         IngestionRejectionListView.as_view(),
         name="ingestion-rejections",
     ),
+    path("apply/", IngestionApplyView.as_view(), name="ingestion-apply"),
     path("<uuid:ingestion_id>/retry/", IngestionRetryView.as_view(), name="ingestion-retry"),
     path("<uuid:ingestion_id>/", IngestionDetailView.as_view(), name="ingestion-detail"),
     path("", IngestionListView.as_view(), name="ingestion-list"),

@@ -148,6 +148,7 @@ class IngestionState(models.TextChoices):
     SKIPPED = "skipped", "Skipped"
     RETRYING = "retrying", "Retrying"
     CANCELLED = "cancelled", "Cancelled"
+    AWAITING_VALIDATION = "awaiting_validation", "Awaiting validation"
 
 
 class StorageFile(models.Model):
@@ -414,6 +415,13 @@ class Ingestion(models.Model):
     started_at = models.DateTimeField(null=True, blank=True)
     finished_at = models.DateTimeField(null=True, blank=True)
     error_summary = models.TextField(blank=True, default="")
+    applied_validation_version = models.ForeignKey(
+        "validation_rules.ValidationConfigurationVersion",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="applied_ingestions",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

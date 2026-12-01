@@ -21,6 +21,7 @@ from .models import (
     StorageFile,
     _safe_storage_prefix,
 )
+from .validation_gate import applied_rules_summary
 
 
 def _parse_bound(value: str, *, end_of_range: bool) -> datetime:
@@ -89,6 +90,7 @@ class IngestionReadSerializer(serializers.ModelSerializer):
     status = serializers.CharField(source="state", read_only=True)
     completed_at = serializers.DateTimeField(source="finished_at", read_only=True, allow_null=True)
     rule = IngestionRuleSummarySerializer(read_only=True)
+    validation_rules = serializers.SerializerMethodField()
 
     class Meta:
         model = Ingestion
@@ -98,6 +100,7 @@ class IngestionReadSerializer(serializers.ModelSerializer):
             "data_type",
             "status",
             "rule",
+            "validation_rules",
             "rows_read",
             "accepted_rows",
             "rejected_rows",
@@ -111,6 +114,20 @@ class IngestionReadSerializer(serializers.ModelSerializer):
             "updated_at",
         )
         read_only_fields = fields
+
+    def get_validation_rules(self, ingestion: Ingestion) -> dict[str, object] | None:
+        version = ingestion.applied_validation_version
+        if version is None:
+            return None
+        return applied_rules_summary(version)
+
+
+class IngestionApplySerializer(serializers.Serializer):
+    """Optional asset type. Omitted, every ready staged asset type is queued."""
+
+    asset_type = serializers.ChoiceField(
+        choices=(("ohlcv", "ohlcv"), ("tick", "tick")), required=False
+    )
 
 
 class IngestionLogSerializer(serializers.ModelSerializer):

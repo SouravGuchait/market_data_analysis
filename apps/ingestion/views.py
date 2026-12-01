@@ -34,6 +34,7 @@ from .selectors import (
 )
 from .serializers import (
     ConfiguredImportSerializer,
+    IngestionApplySerializer,
     IngestionListFilterSerializer,
     IngestionLogSerializer,
     IngestionReadSerializer,
@@ -49,6 +50,11 @@ from .user_services import (
     create_user_rule,
     retry_owned_ingestion,
     update_user_rule,
+)
+from .validation_gate import (
+    CommitQueueResult,
+    queue_ready_asset_types,
+    queue_validation_commits,
 )
 
 logger = logging.getLogger("apps.ingestion.views")
@@ -178,11 +184,7 @@ def _update_owned_rule(request: Request, rule: IngestionRule) -> Response:
 
 
 def _request_failure(exc: IngestionRequestError) -> Response:
-    code = (
-        status.HTTP_401_UNAUTHORIZED
-        if "Authentication" in exc.message
-        else status.HTTP_400_BAD_REQUEST
-    )
+    code = status.HTTP_401_UNAUTHORIZED if "Authentication" in exc.message else exc.status_code
     return failure(exc.message, exc.errors, code)
 
 
@@ -336,6 +338,36 @@ class IngestionRejectionListView(APIView):
         )
 
 
+class IngestionApplyView(APIView):
+    """Insert staged rows after the caller's approved validation rules are stored."""
+
+    permission_classes = [IsAuthenticated]
+    throttle_scope = "ingestion_apply"
+
+    @extend_schema(tags=["ingestion"])
+    def post(self, request: Request) -> Response:
+        serializer = IngestionApplySerializer(data=request.data)
+        if not serializer.is_valid():
+            return failure("Validation failed", serializer.errors, status.HTTP_400_BAD_REQUEST)
+        try:
+            asset_type = _asset_type(_mapping(serializer.validated_data))
+            result = _queue_staged_commits(_owner(request), asset_type)
+        except IngestionRequestError as exc:
+            return _request_failure(exc)
+        _audit(
+            request,
+            action=AuditAction.INGESTION_STARTED,
+            resource_id="apply",
+            audit_status=AuditStatus.ACCEPTED,
+            metadata={
+                "scope": "validation_apply",
+                "queued": len(result.queued),
+                "waiting_asset_types": list(result.waiting_asset_types),
+            },
+        )
+        return success("Staged files queued for validation", _apply_payload(result))
+
+
 class IngestionRetryView(APIView):
     permission_classes = [IsAuthenticated]
 
@@ -356,6 +388,26 @@ class IngestionRetryView(APIView):
             metadata={"scope": "retry", "filename": updated.file_name},
         )
         return success("Ingestion retry queued", IngestionReadSerializer(updated).data)
+
+
+def _asset_type(payload: Mapping[str, object]) -> str:
+    value = payload.get("asset_type")
+    if isinstance(value, str):
+        return value
+    return ""
+
+
+def _queue_staged_commits(owner: User, asset_type: str) -> CommitQueueResult:
+    if asset_type:
+        return queue_validation_commits(owner, asset_type)
+    return queue_ready_asset_types(owner)
+
+
+def _apply_payload(result: CommitQueueResult) -> dict[str, object]:
+    return {
+        "queued": IngestionReadSerializer(result.queued, many=True).data,
+        "waiting_asset_types": list(result.waiting_asset_types),
+    }
 
 
 def _mapping(value: object) -> dict[str, object]:

@@ -9,6 +9,7 @@ from .views import (
     ValidationConfigurationApproveView,
     ValidationConfigurationDetailView,
     ValidationConfigurationListCreateView,
+    ValidationConfigurationModifyView,
     ValidationConfigurationRejectView,
     ValidationSchemaView,
 )
@@ -32,6 +33,11 @@ urlpatterns = [
         "<uuid:configuration_id>/reject/",
         ValidationConfigurationRejectView.as_view(),
         name="validation-rule-reject",
+    ),
+    path(
+        "<uuid:configuration_id>/modify/",
+        ValidationConfigurationModifyView.as_view(),
+        name="validation-rule-modify",
     ),
     path(
         "<uuid:configuration_id>/",

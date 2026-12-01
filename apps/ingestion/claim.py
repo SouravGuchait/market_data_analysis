@@ -47,7 +47,13 @@ def claim_ingestion(ingestion_id: str, *, task_id: str = "") -> Ingestion | None
             metadata={"task_id": task_id} if task_id else {},
         )
         return (
-            Ingestion.objects.select_related("rule", "storage_file", "owner")
+            Ingestion.objects.select_related(
+                "rule",
+                "storage_file",
+                "owner",
+                "applied_validation_version",
+                "applied_validation_version__configuration",
+            )
             .filter(pk=updated.pk)
             .get()
         )
