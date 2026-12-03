@@ -27,6 +27,8 @@ def test_user_switch_drops_previous_widget_state() -> None:
     assert not app.exception
     assert "home_portfolio" not in app.session_state
     assert "import_assistant_state" not in app.session_state
+    assert "assistant_conversation_id" not in app.session_state
+    assert "help_assistant_turns" not in app.session_state
     assert "ing_rule_name" not in app.session_state
     assert app.session_state[USER_SCOPE_KEY] == "2"
     assert app.session_state[ACCESS_KEY] == "bob-access"
@@ -44,6 +46,8 @@ def test_logout_drops_widget_state_on_next_run() -> None:
     assert not app.exception
     assert "home_portfolio" not in app.session_state
     assert "ing_rule_name" not in app.session_state
+    assert "assistant_conversation_id" not in app.session_state
+    assert "help_assistant_turns" not in app.session_state
     assert app.session_state[USER_SCOPE_KEY] == ""
 
 
@@ -61,3 +65,5 @@ def _seed_alice(app: AppTest) -> None:
     app.session_state["home_portfolio"] = "Alice book"
     app.session_state["ing_rule_name"] = "alice-rule"
     app.session_state["import_assistant_state"] = {"owner": "alice"}
+    app.session_state["assistant_conversation_id"] = "conv-alice"
+    app.session_state["help_assistant_turns"] = [{"owner": "alice"}]

@@ -88,6 +88,17 @@ div[data-testid="stDataFrame"] { border: 1px solid var(--mda-border); border-rad
 }
 .mda-frontier-text { color: var(--mda-text); font-size: 0.92rem; font-weight: 600; }
 @keyframes mda-frontier-spin { to { transform: rotate(360deg); } }
+[data-testid="stDialog"] [data-testid="stChatMessage"] {
+  background: linear-gradient(180deg, rgba(18, 26, 43, 0.96), rgba(10, 16, 28, 0.92));
+  border: 1px solid rgba(45, 212, 191, 0.28);
+  border-radius: 16px;
+  padding: 0.15rem 0.35rem 0.45rem;
+  margin-bottom: 0.55rem;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+}
+[data-testid="stDialog"] [data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) {
+  border-color: rgba(56, 189, 248, 0.35);
+}
 </style>
 """
 
