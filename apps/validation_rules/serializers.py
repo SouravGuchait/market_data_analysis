@@ -9,7 +9,7 @@ from .models import (
     ValidationAssetType,
     ValidationConfigurationVersion,
 )
-from .schema import MAX_DESCRIPTION_LENGTH
+from .schema import MAX_CONFIGURATION_NAME_LENGTH, MAX_DESCRIPTION_LENGTH
 
 
 class ApprovedBySerializer(serializers.Serializer):
@@ -47,7 +47,7 @@ class ValidationConfigurationReadSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = UserValidationConfiguration
-        fields = ("id", "asset_type", "current_version", "created_at", "updated_at")
+        fields = ("id", "name", "asset_type", "current_version", "created_at", "updated_at")
         read_only_fields = fields
 
 
@@ -61,6 +61,7 @@ class ValidationConfigurationDetailReadSerializer(serializers.ModelSerializer):
         model = UserValidationConfiguration
         fields = (
             "id",
+            "name",
             "asset_type",
             "current_version",
             "versions",
@@ -71,10 +72,17 @@ class ValidationConfigurationDetailReadSerializer(serializers.ModelSerializer):
 
 
 class ValidationConfigurationCreateSerializer(serializers.Serializer):
-    """Create a natural-language draft for one asset type."""
+    """Create a named natural-language draft for one asset type."""
 
+    name = serializers.CharField(max_length=MAX_CONFIGURATION_NAME_LENGTH)
     asset_type = serializers.ChoiceField(choices=ValidationAssetType.choices)
     description = serializers.CharField(max_length=MAX_DESCRIPTION_LENGTH)
+
+    def validate_name(self, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise serializers.ValidationError("Name is required.")
+        return cleaned
 
 
 class ValidationConfigurationPatchSerializer(serializers.Serializer):

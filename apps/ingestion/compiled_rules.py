@@ -314,7 +314,12 @@ def _time_key(value: date | datetime | None) -> Decimal | None:
 
 
 def _decimal_comparison_fails(left: Decimal, right: Decimal, operator: str) -> bool:
-    return _ordered_comparison(left <= right, left < right, left >= right, left > right, operator)
+    try:
+        return _ordered_comparison(
+            left <= right, left < right, left >= right, left > right, operator
+        )
+    except InvalidOperation:
+        return True
 
 
 def _ordered_comparison(
@@ -350,16 +355,33 @@ def _datetime_set(values: tuple[str, ...]) -> set[datetime]:
 
 
 def _decimal_or_none(item: object) -> Decimal | None:
-    parsed: Decimal | None = None
-    if isinstance(item, Decimal):
-        parsed = item
-    elif isinstance(item, int) and not isinstance(item, bool):
-        parsed = Decimal(item)
-    elif isinstance(item, float) and not math.isnan(item):
-        parsed = _decimal_text(str(item))
-    elif item is not None and not isinstance(item, bool):
-        parsed = _decimal_text(str(item).strip())
+    parsed = _parsed_decimal(item)
+    if parsed is None or not _is_finite(parsed):
+        return None
     return parsed
+
+
+def _parsed_decimal(item: object) -> Decimal | None:
+    if isinstance(item, Decimal):
+        return item
+    text = _decimal_source(item)
+    if text is None:
+        return None
+    return _decimal_text(text)
+
+
+def _decimal_source(item: object) -> str | None:
+    if _missing_decimal(item):
+        return None
+    if isinstance(item, int | float):
+        return str(item)
+    return str(item).strip()
+
+
+def _missing_decimal(item: object) -> bool:
+    if isinstance(item, bool) or item is None:
+        return True
+    return isinstance(item, float) and (math.isnan(item) or math.isinf(item))
 
 
 def _decimal_text(value: str) -> Decimal | None:
@@ -367,6 +389,13 @@ def _decimal_text(value: str) -> Decimal | None:
         return Decimal(value)
     except InvalidOperation:
         return None
+
+
+def _is_finite(value: Decimal) -> bool:
+    try:
+        return value.is_finite()
+    except InvalidOperation:
+        return False
 
 
 def _date_or_none(item: object) -> date | None:

@@ -22,6 +22,7 @@ from scripts.generate_market_data import (
     CURRENCIES,
     EXCHANGES,
     SYMBOL_POOL,
+    canonical_instruments,
     next_weekday_after,
 )
 
@@ -143,7 +144,48 @@ def _ensure_instruments(portfolio: Portfolio, count: int) -> list[Instrument]:
     current = _attached(portfolio)
     if len(current) >= count:
         return current[:count]
-    return _fill(portfolio, count, current, _taken_pairs())
+    seeded = _attach_seeded(portfolio, count, current)
+    if len(seeded) >= count:
+        return seeded
+    return _fill(portfolio, count, seeded, _taken_pairs())
+
+
+def _attach_seeded(portfolio: Portfolio, count: int, current: list[Instrument]) -> list[Instrument]:
+    """Attach catalog instruments already loaded by seed_instruments."""
+
+    attached = list(current)
+    owned = {(item.exchange.code.upper(), item.symbol.upper()) for item in attached}
+    for row in canonical_instruments(count):
+        if len(attached) >= count:
+            return attached
+        _attach_catalog_row(portfolio, attached, owned, str(row["exchange"]), str(row["symbol"]))
+    return attached
+
+
+def _attach_catalog_row(
+    portfolio: Portfolio,
+    attached: list[Instrument],
+    owned: set[tuple[str, str]],
+    exchange_code: str,
+    symbol: str,
+) -> None:
+    key = (exchange_code.upper(), symbol.upper())
+    if key in owned:
+        return
+    instrument = _catalog_instrument(key)
+    if instrument is None:
+        return
+    add_portfolio_instrument(portfolio, instrument=instrument, exchange=instrument.exchange)
+    attached.append(instrument)
+    owned.add(key)
+
+
+def _catalog_instrument(key: tuple[str, str]) -> Instrument | None:
+    return (
+        Instrument.objects.filter(exchange__code__iexact=key[0], symbol__iexact=key[1])
+        .select_related("exchange")
+        .first()
+    )
 
 
 def _attached(portfolio: Portfolio) -> list[Instrument]:

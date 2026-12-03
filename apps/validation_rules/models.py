@@ -36,6 +36,7 @@ class UserValidationConfiguration(TimeStampedModel):
         on_delete=models.CASCADE,
         related_name="validation_configurations",
     )
+    name = models.CharField(max_length=80)
     asset_type = models.CharField(max_length=16, choices=ValidationAssetType.choices)
     current_version = models.OneToOneField(
         "ValidationConfigurationVersion",
@@ -47,16 +48,16 @@ class UserValidationConfiguration(TimeStampedModel):
 
     class Meta(TimeStampedModel.Meta):
         db_table = "mda_user_validation_configurations"
-        ordering = ["asset_type", "id"]
+        ordering = ["asset_type", "created_at", "id"]
         constraints = [
             models.UniqueConstraint(
-                fields=["user", "asset_type"],
-                name="unique_user_validation_asset_type",
+                fields=["user", "asset_type", "name"],
+                name="unique_user_validation_asset_name",
             ),
         ]
 
     def __str__(self) -> str:
-        return f"{self.user.pk}:{self.asset_type}"
+        return f"{self.user.pk}:{self.asset_type}:{self.name}"
 
 
 class ValidationConfigurationVersion(TimeStampedModel):

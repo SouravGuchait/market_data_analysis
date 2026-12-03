@@ -267,3 +267,60 @@ def test_apply_commits_only_the_asset_type_with_stored_rules(
     assert tick.state == IngestionState.SUCCESS
     assert Trade.objects.filter(instrument=instrument).count() == 1
     assert not staging_dir_for(tick).exists()
+
+
+def test_two_approved_tick_sets_insert_only_the_chosen_one(
+    rule,
+    inbox: Path,
+    write_file,
+    instrument: Instrument,
+    django_capture_on_commit_callbacks,
+) -> None:
+    owner = _owner("chooser")
+    path = write_file(
+        inbox,
+        "choice_ticks.csv",
+        TICK_HEADER + "XNYS,ACME,2024-01-02T15:30:00-05:00,10.5,100,T1\n",
+    )
+    ingestion = _queued(rule, path, owner, DataType.TICK_DATA)
+    loose = store_approved_rules(owner, "tick", [_PRICE_RULE], name="Loose ticks")
+    store_approved_rules(
+        owner,
+        "tick",
+        [
+            {
+                "rule_id": "side_buy_or_sell",
+                "column": "side",
+                "operator": "in_set",
+                "values": ["buy", "sell"],
+                "severity": "error",
+                "message": "side must be buy or sell",
+            }
+        ],
+        name="Side ticks",
+    )
+    held = run_ingestion_worker(str(ingestion.pk), task_id="hold-choice")
+    assert held == IngestionState.AWAITING_VALIDATION
+    assert Trade.objects.count() == 0
+
+    client = APIClient()
+    client.force_authenticate(user=owner)
+    ambiguous = _api(client.post(reverse("ingestion-apply"), {"asset_type": "tick"}, format="json"))
+    assert ambiguous.status_code == 409
+
+    with django_capture_on_commit_callbacks(execute=True):
+        chosen = _api(
+            client.post(
+                reverse("ingestion-apply"),
+                {"configuration_id": str(loose.configuration.pk)},
+                format="json",
+            )
+        )
+
+    assert chosen.status_code == 200
+    ingestion.refresh_from_db()
+    assert ingestion.state == IngestionState.SUCCESS
+    applied = ingestion.applied_validation_version
+    assert applied is not None
+    assert applied.pk == loose.pk
+    assert Trade.objects.filter(instrument=instrument).count() == 1

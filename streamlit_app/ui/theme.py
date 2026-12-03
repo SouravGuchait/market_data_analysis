@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from html import escape
+
 import streamlit as st
 
 DARK_CSS = """
@@ -71,16 +73,42 @@ div[data-testid="stMetricValue"] {
   font-variant-numeric: tabular-nums;
 }
 div[data-testid="stDataFrame"] { border: 1px solid var(--mda-border); border-radius: 8px; }
+.mda-chat { display: flex; flex-direction: column; gap: 0.65rem; margin-bottom: 0.8rem; }
+.mda-frontier {
+  display: inline-flex; align-items: center; gap: 0.65rem;
+  background: rgba(18, 26, 43, 0.95);
+  border: 1px solid rgba(45, 212, 191, 0.35);
+  border-radius: 999px; padding: 0.4rem 0.85rem 0.4rem 0.45rem;
+}
+.mda-frontier-mark {
+  width: 1.35rem; height: 1.35rem; border-radius: 50%;
+  background: conic-gradient(from 0deg, #2dd4bf, #38bdf8, #a78bfa, #2dd4bf);
+  animation: mda-frontier-spin 1.1s linear infinite;
+  box-shadow: 0 0 12px rgba(45, 212, 191, 0.45);
+}
+.mda-frontier-text { color: var(--mda-text); font-size: 0.92rem; font-weight: 600; }
+@keyframes mda-frontier-spin { to { transform: rotate(360deg); } }
 </style>
 """
+
+
+def frontier_badge(text: str) -> str:
+    """Animated assistant badge. The label is escaped and contains no tokens."""
+
+    safe = escape(text)
+    return (
+        '<div class="mda-frontier" role="status">'
+        '<span class="mda-frontier-mark" aria-hidden="true"></span>'
+        f'<span class="mda-frontier-text">{safe}</span></div>'
+    )
 
 
 def apply_theme() -> None:
     st.markdown(DARK_CSS, unsafe_allow_html=True)
 
 
-def brand_header(*, authenticated: bool) -> None:
-    badge = "Authenticated" if authenticated else "Signed out"
+def brand_header(*, authenticated: bool, username: str = "") -> None:
+    badge = escape(_badge_text(authenticated, username))
     st.markdown(
         f"""
         <div class="mda-top">
@@ -90,6 +118,14 @@ def brand_header(*, authenticated: bool) -> None:
         """,
         unsafe_allow_html=True,
     )
+
+
+def _badge_text(authenticated: bool, username: str) -> str:
+    if authenticated and username:
+        return username
+    if authenticated:
+        return "Authenticated"
+    return "Signed out"
 
 
 def kpi_card(label: str, value: str, *, tone: str = "", sub: str = "") -> None:

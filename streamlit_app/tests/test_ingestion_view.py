@@ -8,6 +8,7 @@ import streamlit as st
 from pytest import MonkeyPatch
 
 from streamlit_app.views.ingestion import (
+    _awaiting_validation_ids,
     _rejection_table,
     _show_import_result,
     _status_sections,
@@ -129,6 +130,18 @@ def test_status_sections_group_files_by_row_counts_and_state() -> None:
     assert sections["Rejected rows"] == [partially_accepted]
     assert sections["In progress"] == [queued]
     assert sections["Failed"] == []
+
+
+def test_awaiting_validation_ids_collects_every_waiting_file() -> None:
+    rows: list[Mapping[str, object]] = [
+        {"id": "ohlcv-1", "status": "awaiting_validation"},
+        {"id": "done-1", "status": "success"},
+        {"id": "tick-1", "state": "awaiting_validation"},
+        {"id": "", "status": "awaiting_validation"},
+        {"status": "awaiting_validation"},
+    ]
+
+    assert _awaiting_validation_ids(rows) == ["ohlcv-1", "tick-1"]
 
 
 def test_rejection_table_omits_raw_record_payloads() -> None:

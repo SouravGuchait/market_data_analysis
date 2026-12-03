@@ -53,6 +53,7 @@ from .user_services import (
 )
 from .validation_gate import (
     CommitQueueResult,
+    queue_configuration_commits,
     queue_ready_asset_types,
     queue_validation_commits,
 )
@@ -350,8 +351,8 @@ class IngestionApplyView(APIView):
         if not serializer.is_valid():
             return failure("Validation failed", serializer.errors, status.HTTP_400_BAD_REQUEST)
         try:
-            asset_type = _asset_type(_mapping(serializer.validated_data))
-            result = _queue_staged_commits(_owner(request), asset_type)
+            payload = _mapping(serializer.validated_data)
+            result = _queue_staged_commits(_owner(request), payload)
         except IngestionRequestError as exc:
             return _request_failure(exc)
         _audit(
@@ -397,7 +398,18 @@ def _asset_type(payload: Mapping[str, object]) -> str:
     return ""
 
 
-def _queue_staged_commits(owner: User, asset_type: str) -> CommitQueueResult:
+def _configuration_id(payload: Mapping[str, object]) -> uuid.UUID | None:
+    value = payload.get("configuration_id")
+    if isinstance(value, uuid.UUID):
+        return value
+    return None
+
+
+def _queue_staged_commits(owner: User, payload: Mapping[str, object]) -> CommitQueueResult:
+    configuration_id = _configuration_id(payload)
+    if configuration_id is not None:
+        return queue_configuration_commits(owner, configuration_id)
+    asset_type = _asset_type(payload)
     if asset_type:
         return queue_validation_commits(owner, asset_type)
     return queue_ready_asset_types(owner)

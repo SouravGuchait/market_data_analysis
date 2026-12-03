@@ -13,6 +13,7 @@ from django.utils import timezone
 
 from apps.audit.models import AuditAction, AuditEvent, AuditStatus
 from apps.exchanges.models import Exchange
+from apps.ingestion import persist_ohlcv
 from apps.ingestion.claim import claim_ingestion
 from apps.ingestion.models import (
     BatchStatus,
@@ -26,6 +27,7 @@ from apps.ingestion.models import (
 from apps.ingestion.persist_trades import _ParsedTrade, persist_trade_dataframe
 from apps.ingestion.tasks import process_ingestion_file
 from apps.ingestion.tests.conftest import store_approved_rules
+from apps.ingestion.user_services import retry_owned_ingestion
 from apps.ingestion.worker import run_ingestion_worker
 from apps.instruments.models import Instrument
 from apps.market_data.models import DailyOHLCV, Trade
@@ -408,3 +410,84 @@ def test_missing_source_marks_failed(rule) -> None:
     ingestion.refresh_from_db()
     assert state == IngestionState.FAILED
     assert ingestion.state == IngestionState.FAILED
+
+
+def _candle_frame() -> pd.DataFrame:
+    return pd.DataFrame(
+        [
+            {
+                "_source_row": 2,
+                "exchange_identifier": "XNYS",
+                "instrument_identifier": "ACME",
+                "trading_date": date(2024, 1, 2),
+                "timestamp": datetime(2024, 1, 2, 21, 0, tzinfo=UTC),
+                "open": "10",
+                "high": "12",
+                "low": "9",
+                "close": "11",
+                "adjusted_close": "11",
+                "volume": "1000",
+            }
+        ]
+    )
+
+
+@pytest.mark.django_db
+def test_raced_candle_insert_is_a_duplicate(
+    instrument: Instrument,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _ = instrument
+    frame = _candle_frame()
+    assert persist_ohlcv.persist_ohlcv_dataframe(frame).inserted == 1
+    real = persist_ohlcv._existing_map
+    calls = {"count": 0}
+
+    def miss_once(parsed):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            return {}
+        return real(parsed)
+
+    monkeypatch.setattr(persist_ohlcv, "_existing_map", miss_once)
+    result = persist_ohlcv.persist_ohlcv_dataframe(frame)
+
+    assert result.inserted == 0
+    assert result.duplicates == 1
+    assert DailyOHLCV.objects.filter(instrument=instrument).count() == 1
+
+
+@pytest.mark.django_db
+def test_retry_with_no_accepted_rows_clears_checkpoints(
+    rule,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("apps.ingestion.user_services._schedule_dispatch", lambda *_a, **_k: None)
+    ingestion = Ingestion.objects.create(
+        rule=rule,
+        storage_backend=rule.storage_backend,
+        object_key="failed.csv",
+        file_name="failed.csv",
+        file_size_bytes=10,
+        file_modified_at=timezone.now(),
+        content_hash="d" * 64,
+        data_type=DataType.DAILY_OHLCV,
+        state=IngestionState.FAILED,
+        rows_read=4,
+        rejected_rows=4,
+    )
+    IngestionBatch.objects.create(
+        ingestion=ingestion,
+        batch_number=1,
+        status=BatchStatus.COMPLETED,
+        rows_read=4,
+        rejected_rows=4,
+    )
+
+    retry_owned_ingestion(ingestion)
+
+    ingestion.refresh_from_db()
+    assert ingestion.state == IngestionState.QUEUED
+    assert ingestion.rejected_rows == 0
+    assert ingestion.rows_read == 0
+    assert not IngestionBatch.objects.filter(ingestion=ingestion).exists()

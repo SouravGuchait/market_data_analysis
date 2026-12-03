@@ -2,15 +2,39 @@
 """Generate market-data files for one user's portfolio.
 
 The current user is taken from a JWT access token. A missing or invalid token
-stops the script as not authenticated. Missing instruments are created and
-attached to that user's portfolio only. Each run uses a fresh random seed
-unless --seed is set, and the first trading day is the next weekday after both
-stored candles or trades and files already written for those symbols.
+stops the script as not authenticated. The same catalog load as
+``scripts/seed_dashboard_demo.sh`` runs first (exchanges, then instruments).
+Those seeded listings are attached to that user's portfolio. Missing listings
+are created only when the catalog is shorter than ``--instruments``.
+
+Each run uses a fresh random seed unless --seed is set. The first trading day
+is the next weekday after stored candles, stored trades, and files already
+written for those symbols. With no ``--start-date``, ``--end-date``, or
+``--days``, the files cover one quarter: three calendar months of weekdays,
+ending on the same day of the month as the start. Files land in ``--output-dir``
+(default ``sample_data``).
+
+Each run writes the clean files plus the dirty and extra-column fixtures.
+Import rules should stay on the clean names only:
+
+- ``synthetic_market_clean_*.csv`` — daily OHLCV
+- ``synthetic_ticks_*.csv`` — tick rows
+
+Dirty fixtures use ``synthetic_market_dirty_*.csv`` and
+``synthetic_dirty_ticks_*.csv``, so they do not match those two patterns.
+``--no-dirty`` and ``--no-unexpected`` skip them. The default ``--formats`` value
+writes each of those files as csv, json, jsonl, and xlsx. Tick rows come from
+``generate_ticks``: ``--ticks-per-day`` trades inside each candle (default 20).
+``--ticks-per-day 0`` skips tick files.
 
 Examples:
     python3 scripts/generate_portfolio_market_data.py \\
         --access-token "$MDA_ACCESS_TOKEN" --portfolio "Core book" --instruments 5 \\
-        --exponent 3 --ticks-per-day 20 --formats csv --output-dir sample_data
+        --ticks-per-day 20 --formats csv --output-dir sample_data
+
+    python3 scripts/generate_portfolio_market_data.py \\
+        --access-token "$MDA_ACCESS_TOKEN" --portfolio "Core book" --instruments 5 \\
+        --start-date 2024-01-02 --end-date 2024-03-29 --output-dir sample_data
 """
 
 from __future__ import annotations
@@ -24,7 +48,7 @@ import secrets
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
@@ -35,6 +59,7 @@ if str(ROOT) not in sys.path:
 
 from scripts.generate_market_data import (  # noqa: E402
     COLUMNS,
+    MAX_TICKS_PER_DAY,
     TICK_COLUMNS,
     Row,
     build_dates,
@@ -53,8 +78,21 @@ from scripts.generate_market_data import (  # noqa: E402
 logger = logging.getLogger("scripts.generate_portfolio_market_data")
 
 WATERMARK_NAME = ".portfolio_generation.json"
+QUARTER_MONTHS = 3
+DEFAULT_TICKS_PER_DAY = 20
 _DATE_KEY = "date"
 _SYMBOL_KEY = "symbol"
+
+
+@dataclass(frozen=True)
+class _Ready:
+    """Authenticated portfolio and the listings that will be written."""
+
+    username: str
+    portfolio_id: str
+    portfolio_name: str
+    start_date: date
+    listings: list[dict[str, str]]
 
 
 @dataclass(frozen=True)
@@ -79,13 +117,14 @@ class Args(argparse.Namespace):
     access_token: str | None = None
     portfolio: str = ""
     instruments: int = 1
-    days: int = 100
+    days: int | None = None
     exponent: int | None = None
     base: int = 10
-    ticks_per_day: int = 0
+    ticks_per_day: int = DEFAULT_TICKS_PER_DAY
     seed: int | None = None
     output_dir: Path = Path("sample_data")
     start_date: str | None = None
+    end_date: str | None = None
     formats: list[str] = ["csv", "json", "jsonl", "xlsx"]
     no_dirty: bool = False
     no_unexpected: bool = False
@@ -110,7 +149,12 @@ def parse_args(argv: list[str] | None = None) -> Args:
         required=True,
         help="how many of that user's portfolio instruments to generate",
     )
-    _ = parser.add_argument("--days", type=int, default=100, help="trading days (default: 100)")
+    _ = parser.add_argument(
+        "--days",
+        type=int,
+        default=None,
+        help="trading days. Default: one quarter (3 months) when --end-date is omitted.",
+    )
     _ = parser.add_argument(
         "--exponent",
         type=int,
@@ -121,8 +165,11 @@ def parse_args(argv: list[str] | None = None) -> Args:
     _ = parser.add_argument(
         "--ticks-per-day",
         type=int,
-        default=0,
-        help="trades per daily candle (0 skips tick files)",
+        default=DEFAULT_TICKS_PER_DAY,
+        help=(
+            "trades per daily candle, written with generate_ticks "
+            f"(4-{MAX_TICKS_PER_DAY}; default: {DEFAULT_TICKS_PER_DAY}; 0 skips tick files)"
+        ),
     )
     _ = parser.add_argument(
         "--seed",
@@ -130,21 +177,112 @@ def parse_args(argv: list[str] | None = None) -> Args:
         default=None,
         help="optional fixed seed. Default is a new random seed on every run.",
     )
-    _ = parser.add_argument("--output-dir", type=Path, default=Path("sample_data"))
+    _ = parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=Path("sample_data"),
+        help="directory for generated files (default: sample_data)",
+    )
     _ = parser.add_argument(
         "--start-date",
         default=None,
         help="first trading date, YYYY-MM-DD. Default: the next free weekday.",
     )
     _ = parser.add_argument(
+        "--end-date",
+        default=None,
+        help=(
+            "last trading date, YYYY-MM-DD, inclusive. "
+            "Default: the same calendar day three months after the start (one quarter)."
+        ),
+    )
+    _ = parser.add_argument(
         "--formats",
         nargs="+",
         choices=("csv", "json", "jsonl", "xlsx"),
         default=["csv", "json", "jsonl", "xlsx"],
+        help="file formats (default: csv json jsonl xlsx)",
     )
-    _ = parser.add_argument("--no-dirty", action="store_true")
-    _ = parser.add_argument("--no-unexpected", action="store_true")
+    _ = parser.add_argument("--no-dirty", action="store_true", help="skip dirty OHLCV and tick files")
+    _ = parser.add_argument(
+        "--no-unexpected",
+        action="store_true",
+        help="skip the CSV that adds an extra column",
+    )
     return parser.parse_args(argv, namespace=Args())
+
+
+def resolve_window(
+    floor: date,
+    requested_start: date | None,
+    requested_end: date | None,
+    days: int | None,
+) -> tuple[date, int]:
+    """Return the first trading day and how many weekdays to write.
+
+    ``floor`` is already past stored rows and previously generated files.
+    No start, end, or ``--days`` means one quarter (three calendar months).
+    """
+
+    start = _bounded_start(floor, requested_start, requested_end)
+    return start, trading_day_count(start, requested_end, days)
+
+
+def trading_day_count(start: date, end: date | None, days: int | None) -> int:
+    """Weekdays in the requested window. The default window is one quarter."""
+
+    if end is not None and days is not None:
+        raise ValueError("Pass either --days or --end-date.")
+    if days is not None:
+        return _explicit_days(days)
+    close = shift_months(start, QUARTER_MONTHS) if end is None else end
+    return count_weekdays(start, close)
+
+
+def count_weekdays(start: date, end: date) -> int:
+    """Count Monday–Friday dates from ``start`` through ``end``, inclusive."""
+
+    if end < start:
+        raise ValueError(f"End date {end.isoformat()} is before start date {start.isoformat()}.")
+    total = 0
+    current = start
+    while current <= end:
+        total += int(current.weekday() < 5)
+        current += timedelta(days=1)
+    if total < 1:
+        raise ValueError(f"Date range {start.isoformat()}..{end.isoformat()} has no trading days.")
+    return total
+
+
+def shift_months(value: date, months: int) -> date:
+    """Return the same day ``months`` later, clamped to the target month's length."""
+
+    month_index = value.month - 1 + months
+    year = value.year + month_index // 12
+    month = month_index % 12 + 1
+    return date(year, month, min(value.day, _days_in_month(year, month)))
+
+
+def _bounded_start(floor: date, requested_start: date | None, requested_end: date | None) -> date:
+    if requested_start is not None:
+        return requested_start
+    if requested_end is None:
+        return floor
+    quarter_start = shift_months(requested_end, -QUARTER_MONTHS)
+    if quarter_start > floor:
+        return quarter_start
+    return floor
+
+
+def _explicit_days(days: int) -> int:
+    if days < 1:
+        raise ValueError("--days must be at least 1.")
+    return days
+
+
+def _days_in_month(year: int, month: int) -> int:
+    following = date(year + (month // 12), (month % 12) + 1, 1)
+    return (following - timedelta(days=1)).day
 
 
 def generation_start(
@@ -263,7 +401,7 @@ def _emit(
     if options.include_dirty:
         write_payload(
             output_dir,
-            _stem("synthetic_ticks_dirty", stamp, options.seed),
+            _stem("synthetic_dirty_ticks", stamp, options.seed),
             make_dirty_ticks(ticks, np.random.default_rng(options.seed + 3)),
             TICK_COLUMNS,
             counts,
@@ -381,6 +519,30 @@ def _configure_django() -> None:
 def run(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     _configure_django()
+    requested = _parse_date(args.start_date, "--start-date")
+    end = _parse_date(args.end_date, "--end-date")
+    plan = _load_plan(args, requested)
+    symbols = {item["symbol"] for item in plan.listings}
+    floor = generation_start(plan.start_date, requested, args.output_dir, symbols)
+    start, days = resolve_window(floor, requested, end, args.days)
+    seed = secrets.randbits(32) if args.seed is None else args.seed
+    counts = write_listings(plan.listings, _write_options(args, start, days, seed))
+    logger.info(
+        "Portfolio %s (%s) for %s: %d instruments, %s .. %d weekdays, seed %d, %d files in %s",
+        plan.portfolio_name,
+        plan.portfolio_id,
+        plan.username,
+        len(plan.listings),
+        start.isoformat(),
+        days,
+        seed,
+        len(counts),
+        args.output_dir,
+    )
+    return 0
+
+
+def _load_plan(args: Args, requested: date | None) -> _Ready:
     from apps.accounts.access import NotAuthenticated, authenticate_access_token
     from apps.portfolios.generation import (
         PortfolioGenerationError,
@@ -388,43 +550,57 @@ def run(argv: list[str] | None = None) -> int:
         prepare_portfolio_generation,
     )
 
-    requested = None if args.start_date is None else date.fromisoformat(args.start_date)
     try:
         owner = authenticate_access_token(args.access_token)
+        _seed_catalog()
         plan = prepare_portfolio_generation(owner, args.portfolio, args.instruments, requested)
     except (NotAuthenticated, PortfolioGenerationError) as exc:
         raise ValueError(str(exc)) from exc
-    payload = [listing_record(item) for item in plan.listings]
-    symbols = {item["symbol"] for item in payload}
-    start = generation_start(plan.start_date, requested, args.output_dir, symbols)
-    seed = secrets.randbits(32) if args.seed is None else args.seed
-    counts = write_listings(
-        payload,
-        WriteOptions(
-            output_dir=args.output_dir,
-            start=start,
-            days=args.days,
-            exponent=args.exponent,
-            base=args.base,
-            ticks_per_day=args.ticks_per_day,
-            seed=seed,
-            formats=tuple(args.formats),
-            include_dirty=not args.no_dirty,
-            include_unexpected=not args.no_unexpected,
-        ),
+    return _Ready(
+        username=plan.username,
+        portfolio_id=plan.portfolio_id,
+        portfolio_name=plan.portfolio_name,
+        start_date=plan.start_date,
+        listings=[listing_record(item) for item in plan.listings],
     )
-    logger.info(
-        "Portfolio %s (%s) for %s: %d instruments, start %s, seed %d, %d files in %s",
-        plan.portfolio_name,
-        plan.portfolio_id,
-        plan.username,
-        len(payload),
-        start.isoformat(),
-        seed,
-        len(counts),
-        args.output_dir,
+
+
+def _seed_catalog() -> None:
+    """Load exchanges, then the full instrument catalog, matching seed_dashboard_demo.sh."""
+
+    from django.core.management import call_command
+    from django.core.management.base import CommandError
+
+    logger.info("Seeding exchanges and instruments before portfolio file generation.")
+    try:
+        call_command("seed_exchanges")
+        call_command("seed_instruments")
+    except CommandError as exc:
+        raise ValueError(str(exc)) from exc
+
+
+def _write_options(args: Args, start: date, days: int, seed: int) -> WriteOptions:
+    return WriteOptions(
+        output_dir=args.output_dir,
+        start=start,
+        days=days,
+        exponent=args.exponent,
+        base=args.base,
+        ticks_per_day=args.ticks_per_day,
+        seed=seed,
+        formats=tuple(args.formats),
+        include_dirty=not args.no_dirty,
+        include_unexpected=not args.no_unexpected,
     )
-    return 0
+
+
+def _parse_date(raw: str | None, flag: str) -> date | None:
+    if raw is None:
+        return None
+    try:
+        return date.fromisoformat(raw)
+    except ValueError as exc:
+        raise ValueError(f"{flag} must be YYYY-MM-DD.") from exc
 
 
 def main(argv: list[str] | None = None) -> int:

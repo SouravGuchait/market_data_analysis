@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import uuid
 from dataclasses import dataclass
 
 from django.contrib.auth.models import User
@@ -15,11 +16,16 @@ from apps.ingestion.models import Ingestion, IngestionBatch, IngestionState
 from apps.ingestion.services import _record_transition, _schedule_dispatch
 from apps.ingestion.user_services import IngestionRequestError
 from apps.validation_rules.models import (
+    UserValidationConfiguration,
     ValidationConfigurationStatus,
     ValidationConfigurationVersion,
 )
 from apps.validation_rules.schema import ASSET_TYPE_DATA_TYPES, asset_type_for_data_type
-from apps.validation_rules.selectors import latest_approved_version
+from apps.validation_rules.selectors import (
+    approved_configuration_ids,
+    latest_approved_for_configuration,
+    sole_approved_version,
+)
 from apps.validation_rules.validators import validate_compiled_config
 
 logger = logging.getLogger("apps.ingestion.validation_gate")
@@ -47,7 +53,7 @@ def resolve_approved_version(ingestion: Ingestion) -> ValidationConfigurationVer
     asset_type = asset_type_for_data_type(ingestion.data_type)
     if owner is None or asset_type is None:
         return None
-    return latest_approved_version(owner, asset_type)
+    return sole_approved_version(owner, asset_type)
 
 
 def load_compiled_rules(version: ValidationConfigurationVersion) -> tuple[CompiledRule, ...]:
@@ -100,28 +106,48 @@ def hold_for_validation(ingestion: Ingestion, manifest: ConversionManifest) -> s
 
 
 def queue_validation_commits(user: User, asset_type: str) -> CommitQueueResult:
-    """Queue one asset type after its approved rules are stored in MySQL."""
+    """Queue one asset type when that user has exactly one approved configuration."""
 
+    if len(approved_configuration_ids(user, asset_type)) > 1:
+        raise _choice_required()
     version = _required_version(user, asset_type)
     queued = _queue_waiting(user, asset_type, version)
     return CommitQueueResult(queued, ())
 
 
+def queue_configuration_commits(user: User, configuration_id: uuid.UUID) -> CommitQueueResult:
+    """Queue staged files with one chosen approved configuration."""
+
+    configuration = UserValidationConfiguration.objects.filter(
+        user=user, pk=configuration_id
+    ).first()
+    if configuration is None:
+        raise _configuration_missing()
+    version = latest_approved_for_configuration(user, configuration_id)
+    if version is None:
+        raise _rules_required()
+    queued = _queue_waiting(user, configuration.asset_type, version)
+    return CommitQueueResult(queued, ())
+
+
 def queue_ready_asset_types(user: User) -> CommitQueueResult:
-    """Queue every staged asset type that already has approved rules."""
+    """Queue staged asset types that have exactly one approved configuration."""
 
     queued: list[Ingestion] = []
     waiting: list[str] = []
     for asset_type in ("ohlcv", "tick"):
         if not _owner_is_waiting(user, asset_type):
             continue
-        version = latest_approved_version(user, asset_type)
+        if len(approved_configuration_ids(user, asset_type)) > 1:
+            waiting.append(asset_type)
+            continue
+        version = sole_approved_version(user, asset_type)
         if version is None:
             waiting.append(asset_type)
             continue
         queued.extend(_queue_waiting(user, asset_type, version))
     if not queued and waiting:
-        raise _rules_required()
+        raise _unresolved(user, waiting)
     return CommitQueueResult(tuple(queued), tuple(waiting))
 
 
@@ -155,7 +181,7 @@ def _is_stored_context(version: ValidationConfigurationVersion | None) -> bool:
 
 
 def _required_version(user: User, asset_type: str) -> ValidationConfigurationVersion:
-    version = latest_approved_version(user, asset_type)
+    version = sole_approved_version(user, asset_type)
     if version is None:
         raise _rules_required()
     return version
@@ -167,6 +193,29 @@ def _rules_required() -> IngestionRequestError:
         {"asset_type": [_APPROVED_REQUIRED]},
         status_code=409,
     )
+
+
+def _choice_required() -> IngestionRequestError:
+    return IngestionRequestError(
+        "Choose one validation configuration",
+        {"configuration_id": ["More than one approved configuration exists for this asset type."]},
+        status_code=409,
+    )
+
+
+def _configuration_missing() -> IngestionRequestError:
+    return IngestionRequestError(
+        "Validation configuration not found",
+        {"configuration_id": ["Not found."]},
+        status_code=404,
+    )
+
+
+def _unresolved(user: User, waiting: list[str]) -> IngestionRequestError:
+    for asset_type in waiting:
+        if len(approved_configuration_ids(user, asset_type)) > 1:
+            return _choice_required()
+    return _rules_required()
 
 
 def _owner_is_waiting(user: User, asset_type: str) -> bool:

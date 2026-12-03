@@ -422,12 +422,12 @@ python scripts/generate_market_data.py --symbols 10 --exponent 4 --ticks-per-day
 
 That command writes a new clean daily file and a new tick file. Import those. The earlier tick file, with `ACME-2024-01-02-0000` and the rest, stays a duplicate run.
 
-To generate files for the authenticated user's portfolio, pass that user's JWT access token. The token is the `access` value returned by `POST /api/v1/auth/login/`. Set `MDA_ACCESS_TOKEN` or pass `--access-token`. A missing, expired, or otherwise invalid token stops the script with `not authenticated`. `--instruments` is how many of that portfolio's instruments to include. The portfolio is created when the name is new for that user, and missing instruments are attached only to that user. Each run picks a new random seed unless `--seed` is set, and the first trading day is the next weekday after stored candles, stored trades, and files already generated for those symbols.
+To generate files for the authenticated user's portfolio, pass that user's JWT access token. The token is the `access` value returned by `POST /api/v1/auth/login/`. Set `MDA_ACCESS_TOKEN` or pass `--access-token`. A missing, expired, or otherwise invalid token stops the script with `not authenticated`. The command first loads exchanges and instruments (the same `seed_exchanges` and `seed_instruments` steps as `scripts/seed_dashboard_demo.sh`), then attaches that many seeded listings to the named portfolio. The portfolio is created when the name is new for that user. Each run picks a new random seed unless `--seed` is set, and the first trading day is the next weekday after stored candles, stored trades, and files already generated for those symbols. With no `--start-date`, `--end-date`, or `--days`, the files cover one quarter (three calendar months) and are written to `sample_data`. A run writes `synthetic_market_clean_*` and `synthetic_ticks_*` for the OHLCV and tick rules, plus `synthetic_market_dirty_*`, `synthetic_dirty_ticks_*`, and an extra-column CSV. Each of those is written as csv, json, jsonl, and xlsx unless `--formats` lists fewer. The dirty tick name does not match `synthetic_ticks_*.csv`. `--no-dirty` and `--no-unexpected` skip those extra files.
 
 ```bash
 python scripts/generate_portfolio_market_data.py \
   --access-token "$MDA_ACCESS_TOKEN" --portfolio "Core book" --instruments 5 \
-  --exponent 3 --ticks-per-day 20 --formats csv --no-dirty
+  --ticks-per-day 20 --formats csv --output-dir sample_data
 ```
 
 Administrative rules are configured in Django admin or the ORM. A rule stores

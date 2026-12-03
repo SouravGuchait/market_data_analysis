@@ -53,8 +53,12 @@ def modify_url(configuration_id: uuid.UUID | str) -> str:
     )
 
 
-def draft_payload(asset_type: str = "ohlcv") -> dict[str, str]:
-    return {"asset_type": asset_type, "description": "close must be greater than zero"}
+def draft_payload(asset_type: str = "ohlcv", name: str = "") -> dict[str, str]:
+    return {
+        "name": name or f"{asset_type} rules",
+        "asset_type": asset_type,
+        "description": "close must be greater than zero",
+    }
 
 
 def compiled_payload() -> dict[str, object]:
@@ -74,9 +78,11 @@ def compiled_payload() -> dict[str, object]:
     }
 
 
-def create_draft(client, asset_type: str = "ohlcv"):
+def create_draft(client, asset_type: str = "ohlcv", name: str = ""):
     return client.post(
-        reverse("validation_rules:validation-rule-list"), draft_payload(asset_type), format="json"
+        reverse("validation_rules:validation-rule-list"),
+        draft_payload(asset_type, name),
+        format="json",
     )
 
 
@@ -119,7 +125,7 @@ def test_create_derives_owner_and_records_current_user_audit(
 
 
 @pytest.mark.django_db
-def test_one_current_configuration_per_asset_type_and_owner(
+def test_named_configurations_are_unique_for_one_owner_and_asset_type(
     auth_client,
     other_auth_client,
     user: User,
@@ -128,9 +134,12 @@ def test_one_current_configuration_per_asset_type_and_owner(
     assert create_draft(auth_client).status_code == 201
     duplicate = create_draft(auth_client)
     assert duplicate.status_code == 409
+    second = create_draft(auth_client, name="Close above one")
+    assert second.status_code == 201
+    assert second.json()["data"]["name"] == "Close above one"
     assert create_draft(auth_client, "tick").status_code == 201
     assert create_draft(other_auth_client).status_code == 201
-    assert UserValidationConfiguration.objects.filter(user=user).count() == 2
+    assert UserValidationConfiguration.objects.filter(user=user).count() == 3
     assert UserValidationConfiguration.objects.filter(user=other_user).count() == 1
 
 

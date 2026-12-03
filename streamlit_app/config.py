@@ -12,6 +12,13 @@ def api_base_url() -> str:
 
 
 @lru_cache(maxsize=1)
+def ai_base_url() -> str:
+    """FastAPI rules assistant. Default is the local wrapper, not Django."""
+
+    return os.environ.get("MDA_AI_BASE_URL", "http://127.0.0.1:8002").rstrip("/")
+
+
+@lru_cache(maxsize=1)
 def request_timeout_seconds() -> float:
     raw = os.environ.get("MDA_API_TIMEOUT_SECONDS", "30")
     try:

@@ -64,14 +64,16 @@ def store_approved_rules(
     asset_type: str,
     rules: list[dict[str, object]],
     *,
+    name: str = "",
     description: str = "Stored validation rules.",
     status: str = ValidationConfigurationStatus.APPROVED,
 ) -> ValidationConfigurationVersion:
-    """Persist one configuration version for ingestion gate tests."""
+    """Persist one named configuration version for ingestion gate tests."""
 
     configuration, _created = UserValidationConfiguration.objects.get_or_create(
         user=owner,
         asset_type=asset_type,
+        name=name or f"{asset_type} rules",
     )
     version_number = (
         ValidationConfigurationVersion.objects.filter(configuration=configuration).count() + 1

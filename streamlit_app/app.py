@@ -13,7 +13,9 @@ from streamlit_app.session import (
     ACCESS_KEY,
     REFRESH_KEY,
     api_client,
+    bind_user_scope,
     clear_session,
+    current_user,
     is_authenticated,
 )
 from streamlit_app.ui.theme import apply_theme, brand_header
@@ -34,7 +36,7 @@ PAGES = {
 
 
 def _top_nav() -> str:
-    brand_header(authenticated=True)
+    brand_header(authenticated=True, username=_signed_in_label())
     left, right = st.columns([5, 1])
     with left:
         page = st.pills(
@@ -73,6 +75,7 @@ def main() -> None:
         layout="wide",
         initial_sidebar_state="collapsed",
     )
+    bind_user_scope()
     apply_theme()
     if not is_authenticated():
         brand_header(authenticated=False)
@@ -84,6 +87,14 @@ def main() -> None:
         return
     page = _top_nav()
     PAGES[page]()
+
+
+def _signed_in_label() -> str:
+    user = current_user()
+    if user is None:
+        return ""
+    username = user.get("username")
+    return username if isinstance(username, str) else ""
 
 
 if __name__ == "__main__":

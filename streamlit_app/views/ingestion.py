@@ -7,9 +7,19 @@ from collections.abc import Mapping, Sequence
 import streamlit as st
 
 from streamlit_app.api import endpoints
-from streamlit_app.config import import_timeout_seconds
+from streamlit_app.import_assistant.dialog import (
+    queue_awaiting_rules_dialog,
+    queue_import_dialog,
+    render_import_assistant_if_open,
+)
 from streamlit_app.session import api_client
-from streamlit_app.views.helpers import as_list, as_mapping, page_results, run_api
+from streamlit_app.views.helpers import (
+    as_list,
+    as_mapping,
+    forget_missing_choice,
+    page_results,
+    run_api,
+)
 
 DATA_TYPES = ("DAILY_OHLCV", "TICK_DATA")
 
@@ -21,9 +31,11 @@ def render_ingestion() -> None:
     with tabs[0]:
         _monitor(client)
     with tabs[1]:
+        _validation_configurations(client)
         _ingestion_rules(client)
     with tabs[2]:
         _import_files(client)
+    render_import_assistant_if_open()
     client.close()
 
 
@@ -56,6 +68,7 @@ def _monitor(client: object) -> None:
                 _show_rejections(client, section_rows)
             if label == "All files":
                 _retry_control(client, rows)
+                _retry_awaiting_rules(rows)
 
 
 def _status_sections(
@@ -115,9 +128,11 @@ def _show_rejections(client: object, rows: Sequence[Mapping[str, object]]) -> No
         for row in rows
         if row.get("id")
     }
+    file_ids = list(file_names)
+    forget_missing_choice("ingestion_rejection_file", file_ids)
     selected = st.selectbox(
         "Rejected rows for file",
-        list(file_names),
+        file_ids,
         format_func=lambda ingestion_id: f"{file_names[ingestion_id]} ({ingestion_id[:8]})",
         key="ingestion_rejection_file",
     )
@@ -172,9 +187,11 @@ def _retry_control(client: object, rows: Sequence[Mapping[str, object]]) -> None
     }
     if not labels:
         return
+    file_ids = list(labels)
+    forget_missing_choice("retry_ingestion_file", file_ids)
     selected = st.selectbox(
         "Retry file",
-        list(labels),
+        file_ids,
         format_func=lambda ingestion_id: f"{labels[ingestion_id]} ({ingestion_id[:8]})",
         key="retry_ingestion_file",
     )
@@ -186,6 +203,78 @@ def _retry_control(client: object, rows: Sequence[Mapping[str, object]]) -> None
     )
     if result is not None:
         st.success("Retry requested.")
+
+
+def _retry_awaiting_rules(rows: Sequence[Mapping[str, object]]) -> None:
+    waiting = _awaiting_validation_ids(rows)
+    if not waiting:
+        return
+    st.caption(f"{len(waiting)} file(s) are waiting for validation rules.")
+    if not st.button("Retry awaiting rules", key="retry_awaiting_rules"):
+        return
+    queue_awaiting_rules_dialog(tuple(waiting))
+
+
+def _awaiting_validation_ids(rows: Sequence[Mapping[str, object]]) -> list[str]:
+    waiting: list[str] = []
+    for row in rows:
+        ingestion_id = row.get("id")
+        status = str(row.get("status") or row.get("state") or "").lower()
+        if status == "awaiting_validation" and isinstance(ingestion_id, str) and ingestion_id:
+            waiting.append(ingestion_id)
+    return waiting
+
+
+def _validation_configurations(client: object) -> None:
+    from streamlit_app.api.client import ApiClient
+
+    assert isinstance(client, ApiClient)
+    st.subheader("Validation configurations")
+    payload = run_api(
+        client, lambda: endpoints.get_json(client, "/api/v1/rules/", {"page_size": 100})
+    )
+    rows = page_results(payload) if payload is not None else []
+    st.dataframe(_configuration_table(rows), use_container_width=True, hide_index=True)
+    name = st.text_input("Configuration name", key="validation_config_name")
+    asset_type = st.selectbox("Asset type", ["ohlcv", "tick"], key="validation_config_asset")
+    description = st.text_area("Rule instruction", key="validation_config_description")
+    if not st.button("Create validation configuration", key="validation_config_create"):
+        return
+    result = run_api(
+        client,
+        lambda: endpoints.post_json(
+            client,
+            "/api/v1/rules/",
+            {
+                "name": name.strip(),
+                "asset_type": asset_type,
+                "description": description.strip(),
+            },
+        ),
+    )
+    if result is not None:
+        st.success("Validation configuration created.")
+        st.rerun()
+
+
+def _configuration_table(rows: Sequence[Mapping[str, object]]) -> list[dict[str, object]]:
+    return [
+        {
+            "name": row.get("name"),
+            "asset_type": row.get("asset_type"),
+            "status": _current_status(row.get("current_version")),
+        }
+        for row in rows
+    ]
+
+
+def _current_status(value: object) -> str:
+    if not isinstance(value, Mapping):
+        return ""
+    status = value.get("status")
+    if isinstance(status, str):
+        return status
+    return ""
 
 
 def _ingestion_rules(client: object) -> None:
@@ -233,22 +322,8 @@ def _import_files(client: object) -> None:
     backends = st.multiselect("Storage backends", ["local", "s3"], default=["local"])
     storage_prefix = st.text_input("storage_prefix", value="files", key="import_storage_prefix")
     prefix = storage_prefix.strip() or "files"
-    if st.button("Run import", type="primary"):
-        body: Mapping[str, object] = {
-            "storage_backends": backends,
-            "storage_prefix": prefix,
-        }
-        result = run_api(
-            client,
-            lambda: endpoints.post_json(
-                client,
-                "/api/v1/ingestion/files/import/",
-                dict(body),
-                timeout=import_timeout_seconds(),
-            ),
-        )
-        if result is not None:
-            _show_import_result(result, backends)
+    if st.button("Import Files", type="primary", key="import_files_button"):
+        queue_import_dialog(tuple(str(backend) for backend in backends), prefix)
 
 
 def _show_import_result(result: object, backends: Sequence[str] = ()) -> None:
