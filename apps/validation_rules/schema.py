@@ -6,6 +6,7 @@ from apps.ingestion.models import DataType
 from apps.ingestion.parsers.profiles import canonical_columns
 
 SCHEMA_VERSION = 1
+MAX_CONFIGURATION_NAME_LENGTH = 80
 MAX_DESCRIPTION_LENGTH = 5000
 MAX_COMPILED_CONFIG_BYTES = 65_536
 MAX_RULE_COUNT = 100

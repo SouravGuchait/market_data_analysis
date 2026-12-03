@@ -166,12 +166,14 @@ class ValidationConfigurationListCreateView(APIView):
         if not serializer.is_valid():
             return failure("Validation failed", serializer.errors, status.HTTP_400_BAD_REQUEST)
         validated_data = _validated_mapping(serializer.validated_data)
+        name = _validated_text(validated_data, "name")
         asset_type = _validated_text(validated_data, "asset_type")
         description = _validated_text(validated_data, "description")
         try:
             with transaction.atomic():
                 configuration = create_configuration(
                     request.user,
+                    name=name,
                     asset_type=asset_type,
                     description=description,
                 )
@@ -187,7 +189,7 @@ class ValidationConfigurationListCreateView(APIView):
         except IntegrityError:
             return failure(
                 "Validation configuration already exists",
-                {"asset_type": ["A configuration already exists for this asset type."]},
+                {"name": ["A configuration with this name already exists for this asset type."]},
                 status.HTTP_409_CONFLICT,
             )
         return success(

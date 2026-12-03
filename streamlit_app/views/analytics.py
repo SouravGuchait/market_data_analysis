@@ -12,7 +12,7 @@ from streamlit_app.session import ACCESS_KEY, REFRESH_KEY, api_client
 from streamlit_app.views.helpers import (
     as_list,
     as_mapping,
-    bootstrap_instruments,
+    owned_portfolio_instruments,
     page_results,
     run_api,
     select_symbol_and_exchange,
@@ -29,7 +29,11 @@ def render_analytics() -> None:
         st.error("Not authenticated.")
         return
     boot = cached_bootstrap(access, refresh)
-    scope = select_symbol_and_exchange(bootstrap_instruments(boot), key_prefix="an")
+    instruments = owned_portfolio_instruments(access, refresh, boot)
+    if not instruments:
+        st.info("No portfolio instruments yet. Attach one on the Portfolio page.")
+        return
+    scope = select_symbol_and_exchange(instruments, key_prefix="an")
     timeframe = st.selectbox("Timeframe", ["1m", "5m", "15m", "30m", "1h", "1d"], index=5)
     metrics = st.multiselect(
         "Metrics", list(INDICATORS) + ["returns", "drawdown"], default=["sma", "returns"]

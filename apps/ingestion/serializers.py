@@ -123,8 +123,9 @@ class IngestionReadSerializer(serializers.ModelSerializer):
 
 
 class IngestionApplySerializer(serializers.Serializer):
-    """Optional asset type. Omitted, every ready staged asset type is queued."""
+    """Pin one configuration, or queue the sole approved configuration for an asset type."""
 
+    configuration_id = serializers.UUIDField(required=False)
     asset_type = serializers.ChoiceField(
         choices=(("ohlcv", "ohlcv"), ("tick", "tick")), required=False
     )

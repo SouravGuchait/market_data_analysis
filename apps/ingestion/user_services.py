@@ -19,8 +19,10 @@ from .models import (
     SUPPORTED_FILE_FORMATS,
     DataType,
     Ingestion,
+    IngestionBatch,
     IngestionRule,
     IngestionState,
+    RejectedRow,
     StorageBackend,
     _safe_storage_prefix,
 )
@@ -163,12 +165,13 @@ def update_user_rule(
 
 
 def retry_owned_ingestion(ingestion: Ingestion) -> Ingestion:
-    """Queue a failed ingestion again without clearing committed progress."""
+    """Queue a failed ingestion again without clearing committed market rows."""
 
     if ingestion.state != IngestionState.FAILED:
         raise _request_error("status", "Only a failed ingestion can be retried.")
 
     with transaction.atomic():
+        _rewind_uncommitted_attempt(ingestion)
         previous_state = ingestion.state
         ingestion.state = IngestionState.RETRYING
         ingestion.save(update_fields=["state", "updated_at"])
@@ -190,3 +193,27 @@ def retry_owned_ingestion(ingestion: Ingestion) -> Ingestion:
         )
         _schedule_dispatch(ingestion, enabled=True)
     return ingestion
+
+
+def _rewind_uncommitted_attempt(ingestion: Ingestion) -> None:
+    """Drop checkpoints when the failed attempt stored no market rows."""
+
+    if ingestion.accepted_rows > 0:
+        return
+    RejectedRow.objects.filter(ingestion=ingestion).delete()
+    IngestionBatch.objects.filter(ingestion=ingestion).delete()
+    ingestion.applied_validation_version = None
+    ingestion.rows_read = 0
+    ingestion.rejected_rows = 0
+    ingestion.duplicate_rows = 0
+    ingestion.chunks_processed = 0
+    ingestion.save(
+        update_fields=[
+            "applied_validation_version",
+            "rows_read",
+            "rejected_rows",
+            "duplicate_rows",
+            "chunks_processed",
+            "updated_at",
+        ]
+    )

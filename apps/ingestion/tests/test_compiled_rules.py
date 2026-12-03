@@ -109,3 +109,19 @@ def test_in_set_and_document_parser_accept_scalar_values() -> None:
 
     assert result.valid_df[SOURCE_ROW_COLUMN].tolist() == [2]
     assert result.rejected_df["message"].tolist() == ["Currency must be listed."]
+
+
+def test_non_numeric_comparison_rejects_the_row_instead_of_failing() -> None:
+    rules = (_rule(column="close", rule_id="close_positive", message="Close must be positive."),)
+    chunk = _chunk(
+        [
+            {SOURCE_ROW_COLUMN: 2, "close": "nan"},
+            {SOURCE_ROW_COLUMN: 3, "close": "12k"},
+            {SOURCE_ROW_COLUMN: 4, "close": "11.5"},
+        ]
+    )
+
+    result = apply_compiled_rules(chunk, rules, "ohlcv")
+
+    assert result.valid_df[SOURCE_ROW_COLUMN].tolist() == [4]
+    assert set(result.rejected_df[SOURCE_ROW_COLUMN]) == {2, 3}

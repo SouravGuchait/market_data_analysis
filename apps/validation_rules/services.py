@@ -26,13 +26,14 @@ class ConfigurationConflictError(ValueError):
 
 
 def create_configuration(
-    user: AbstractBaseUser, *, asset_type: str, description: str
+    user: AbstractBaseUser, *, name: str, asset_type: str, description: str
 ) -> UserValidationConfiguration:
-    """Create one owner/asset configuration and its initial draft version."""
+    """Create one named configuration and its initial draft version."""
 
     with transaction.atomic():
         configuration = UserValidationConfiguration.objects.create(
             user=user,
+            name=name,
             asset_type=asset_type,
         )
         version = ValidationConfigurationVersion.objects.create(

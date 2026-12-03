@@ -77,6 +77,7 @@ TICK_COLUMNS = [
     "timestamp",
     "price",
     "size",
+    "side",
 ]
 XLSX_MAX_ROWS = 1_048_575  # Excel limit minus header row
 
@@ -344,7 +345,8 @@ def generate_ticks(rows: list[Row], ticks_per_day: int, rng: np.random.Generator
 
     Ticks are consistent with their candle: the first price is the open, the
     last is the close, the extremes equal the high and low, and sizes sum to the
-    daily volume. Timestamps are timezone-aware and fall inside the session.
+    daily volume. Each trade has ``side`` of ``buy`` or ``sell``. Timestamps
+    are timezone-aware and fall inside the session.
     """
     if not 4 <= ticks_per_day <= MAX_TICKS_PER_DAY:
         raise ValueError(f"--ticks-per-day must be between 4 and {MAX_TICKS_PER_DAY}.")
@@ -378,6 +380,7 @@ def generate_ticks(rows: list[Row], ticks_per_day: int, rng: np.random.Generator
                     ),
                     "price": float(prices[i]),
                     "size": int(sizes[i]),
+                    "side": ("buy", "sell")[i % 2],
                 }
             )
     return ticks
@@ -495,8 +498,8 @@ def generate(
     synthetic_market_clean_20261109T101500Z.csv.
 
     Column names match ingestion default maps: daily ``exchange``/``symbol``/
-    ``date``/OHLCV, ticks ``trade_id``/``size`` → ``exchange_trade_id``/
-    ``quantity``. Listings match ``canonical_instruments()`` used by seeding.
+    ``date``/OHLCV, ticks ``trade_id``/``size``/``side`` → ``exchange_trade_id``/
+    ``quantity``/``side``. Listings match ``canonical_instruments()`` used by seeding.
     """
     resolved_seed = seed if seed is not None else secrets.randbits(32)
     logger.info("Using synthetic-data seed=%d", resolved_seed)

@@ -8,6 +8,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 
 import pandas as pd
+from django.db import IntegrityError, transaction
 from django.utils.dateparse import parse_date, parse_datetime
 
 from apps.ingestion.converters.types import SOURCE_ROW_COLUMN
@@ -205,10 +206,34 @@ def persist_ohlcv_dataframe(frame: pd.DataFrame) -> OhlcvPersistResult:
         return OhlcvPersistResult(0, 0, _conflict_frame([]))
     parsed, mapping_conflicts = _parse_rows(frame)
     to_create, duplicates, value_conflicts = _classify(parsed, _existing_map(parsed))
-    if to_create:
-        DailyOHLCV.objects.bulk_create(to_create, batch_size=500)
+    inserted, raced_duplicates, raced_conflicts = _insert_candles(parsed, to_create)
     return OhlcvPersistResult(
-        len(to_create),
-        duplicates,
-        _conflict_frame([*mapping_conflicts, *value_conflicts]),
+        inserted,
+        duplicates + raced_duplicates,
+        _conflict_frame([*mapping_conflicts, *value_conflicts, *raced_conflicts]),
     )
+
+
+def _insert_candles(
+    parsed: Sequence[_ParsedOhlcv],
+    to_create: list[DailyOHLCV],
+) -> tuple[int, int, list[dict[str, object]]]:
+    if not to_create:
+        return 0, 0, []
+    try:
+        with transaction.atomic():
+            DailyOHLCV.objects.bulk_create(to_create, batch_size=500)
+    except IntegrityError:
+        return _insert_after_race(parsed)
+    return len(to_create), 0, []
+
+
+def _insert_after_race(
+    parsed: Sequence[_ParsedOhlcv],
+) -> tuple[int, int, list[dict[str, object]]]:
+    """A parallel insert won the unique key. Count the stored rows and insert the rest."""
+
+    to_create, duplicates, conflicts = _classify(parsed, _existing_map(parsed))
+    if to_create:
+        DailyOHLCV.objects.bulk_create(to_create, batch_size=500, ignore_conflicts=True)
+    return len(to_create), duplicates, conflicts

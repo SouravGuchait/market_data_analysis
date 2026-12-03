@@ -42,16 +42,36 @@ def get_owned_configuration(
     return queryset.filter(pk=configuration_id).first()
 
 
-def latest_approved_version(
+def approved_configuration_ids(
     user: AbstractBaseUser,
     asset_type: str,
+) -> tuple[uuid.UUID, ...]:
+    """Return owned configurations of one asset type that have stored approved rules."""
+
+    identifiers = (
+        UserValidationConfiguration.objects.filter(
+            user=user,
+            asset_type=asset_type,
+            versions__status=ValidationConfigurationStatus.APPROVED,
+            versions__compiled_config__isnull=False,
+        )
+        .order_by("created_at", "id")
+        .distinct()
+        .values_list("pk", flat=True)
+    )
+    return tuple(identifiers)
+
+
+def latest_approved_for_configuration(
+    user: AbstractBaseUser,
+    configuration_id: uuid.UUID,
 ) -> ValidationConfigurationVersion | None:
-    """Return the newest approved rules stored for one user and asset type."""
+    """Return the newest approved rules stored on one owned configuration."""
 
     return (
         ValidationConfigurationVersion.objects.filter(
             configuration__user=user,
-            configuration__asset_type=asset_type,
+            configuration_id=configuration_id,
             status=ValidationConfigurationStatus.APPROVED,
             compiled_config__isnull=False,
         )
@@ -59,3 +79,15 @@ def latest_approved_version(
         .order_by("-version", "-id")
         .first()
     )
+
+
+def sole_approved_version(
+    user: AbstractBaseUser,
+    asset_type: str,
+) -> ValidationConfigurationVersion | None:
+    """Return approved rules only when the user has one such configuration."""
+
+    identifiers = approved_configuration_ids(user, asset_type)
+    if len(identifiers) != 1:
+        return None
+    return latest_approved_for_configuration(user, identifiers[0])

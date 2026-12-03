@@ -18,7 +18,7 @@ from streamlit_app.views.helpers import (
     SymbolExchange,
     as_list,
     as_mapping,
-    bootstrap_instruments,
+    forget_missing_choice,
     page_results,
     run_api,
     select_symbol_and_exchange,
@@ -43,7 +43,9 @@ def render_home() -> None:
     portfolios = [as_mapping(item) for item in as_list(boot.get("portfolios"))]
     defaults = as_mapping(boot.get("defaults"))
     selected = _portfolio_select(portfolios)
-    instruments = _instruments_for_portfolio(access, refresh, boot, selected)
+    if selected is None:
+        return
+    instruments = _instruments_for_portfolio(access, refresh, selected)
     instrument = _instrument_select(instruments)
     timeframe = st.pills("Timeframe", TIMEFRAMES, default="1d", key="home_tf")
     tf = timeframe if isinstance(timeframe, str) else "1d"
@@ -67,7 +69,7 @@ def render_home() -> None:
     with side_col:
         _render_ticks(scope, daily_rows)
         _render_ingestion_preview(access, refresh)
-        _build_candles_panel(boot, instrument)
+        _build_candles_panel(instruments, instrument)
 
 
 def _tokens() -> tuple[str, str]:
@@ -81,11 +83,10 @@ def _tokens() -> tuple[str, str]:
 def _instruments_for_portfolio(
     access: str,
     refresh: str,
-    boot: Mapping[str, object],
     portfolio_id: str | None,
 ) -> list[Mapping[str, object]]:
     if portfolio_id is None:
-        return [as_mapping(item) for item in as_list(boot.get("instruments"))]
+        return []
     scoped = cached_bootstrap(access, refresh, portfolio_id)
     return [as_mapping(item) for item in as_list(scoped.get("instruments"))]
 
@@ -96,8 +97,10 @@ def _portfolio_select(portfolios: Sequence[Mapping[str, object]]) -> str | None:
         left.warning("No portfolios yet. Create one on the Portfolio page.")
         return None
     labels = {str(item.get("name")): str(item.get("id")) for item in portfolios}
+    options = list(labels)
+    forget_missing_choice("home_portfolio", options)
     with left:
-        choice = st.selectbox("Portfolio selector", list(labels), key="home_portfolio")
+        choice = st.selectbox("Portfolio selector", options, key="home_portfolio")
     with right:
         st.caption("Selected portfolio")
         st.markdown(f"**{choice}**")
@@ -113,9 +116,11 @@ def _instrument_select(instruments: Sequence[Mapping[str, object]]) -> Mapping[s
         exchange = as_mapping(item.get("exchange"))
         label = f"{item.get('symbol')} · {exchange.get('code', '')}"
         labels[label] = item
+    options = list(labels)
+    forget_missing_choice("home_instrument", options)
     left, right = st.columns(2)
     with left:
-        choice = st.selectbox("Instrument selector", list(labels), key="home_instrument")
+        choice = st.selectbox("Instrument selector", options, key="home_instrument")
     with right:
         st.caption("Selected instrument")
         st.markdown(f"**{choice}**")
@@ -178,7 +183,7 @@ def _render_market_block(
         params_key(candle_params),
     )
     rows = page_results(candles)
-    _render_kpis(scope, rows, daily_rows, exchange)
+    _render_kpis(scope, rows, daily_rows, exchange, (start_date, end_date))
     if not rows:
         st.info(
             "No trade-derived candles for this window. "
@@ -202,13 +207,14 @@ def _render_kpis(
     candle_rows: list[Mapping[str, object]],
     daily_rows: list[Mapping[str, object]],
     exchange: Mapping[str, object],
+    window: tuple[date, date],
 ) -> None:
     latest_candle = candle_rows[-1] if candle_rows else {}
     latest_daily = daily_rows[0] if daily_rows else {}
     close = latest_candle.get("close", latest_daily.get("close"))
     volume = latest_candle.get("volume", latest_daily.get("volume"))
-    daily = _daily_return(scope)
-    drawdown = _max_drawdown(scope)
+    daily = _daily_return(scope, window)
+    drawdown = _max_drawdown(scope, window)
     c1, c2, c3, c4 = st.columns(4)
     with c1:
         kpi_card("Latest close", _fmt_price(close), sub=str(exchange.get("code") or ""))
@@ -238,9 +244,8 @@ def _last_series_value(payload: object, field: str) -> float | None:
     return _as_float(value)
 
 
-def _daily_return(scope: MarketScope) -> str:
-    end = date.today()
-    start = end - timedelta(days=14)
+def _daily_return(scope: MarketScope, window: tuple[date, date]) -> str:
+    start, end = window
     payload = cached_get(
         scope.access,
         scope.refresh,
@@ -259,9 +264,8 @@ def _daily_return(scope: MarketScope) -> str:
     return "—" if value is None else f"{value * 100:+.2f}%"
 
 
-def _max_drawdown(scope: MarketScope) -> str:
-    end = date.today()
-    start = end - timedelta(days=365)
+def _max_drawdown(scope: MarketScope, window: tuple[date, date]) -> str:
+    start, end = window
     payload = cached_get(
         scope.access,
         scope.refresh,
@@ -438,14 +442,14 @@ def _render_ingestion_preview(access: str, refresh: str) -> None:
 
 
 def _build_candles_panel(
-    boot: Mapping[str, object],
+    instruments: Sequence[Mapping[str, object]],
     selected: Mapping[str, object],
 ) -> None:
     st.markdown('<div class="mda-section-title">Build candles</div>', unsafe_allow_html=True)
     st.caption("Queues POST /api/v1/analytics/aggregations/")
-    instruments = bootstrap_instruments(boot) or [selected]
+    choices = list(instruments) or [selected]
     preferred = symbol_exchange_from_instrument(selected)
-    scope = select_symbol_and_exchange(instruments, key_prefix="agg", preferred=preferred)
+    scope = select_symbol_and_exchange(choices, key_prefix="agg", preferred=preferred)
     timeframes = st.multiselect(
         "Timeframes",
         list(TIMEFRAMES),

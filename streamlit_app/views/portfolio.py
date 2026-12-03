@@ -14,6 +14,7 @@ from streamlit_app.views.helpers import (
     as_mapping,
     bootstrap_instruments,
     find_instrument,
+    forget_missing_choice,
     page_results,
     run_api,
     select_symbol_and_exchange,
@@ -90,7 +91,9 @@ def _instruments(client: object) -> None:
         st.info("Create a portfolio first.")
         return
     labels = {str(row.get("name")): str(row.get("id")) for row in portfolios}
-    name = st.selectbox("Portfolio", list(labels))
+    options = list(labels)
+    forget_missing_choice("pf_selected", options)
+    name = st.selectbox("Portfolio", options, key="pf_selected")
     portfolio_id = labels[name]
     membership = run_api(
         client,
@@ -101,9 +104,12 @@ def _instruments(client: object) -> None:
     st.dataframe(_membership_rows(rows), use_container_width=True, hide_index=True)
     _attach_instrument(client, portfolio_id)
     if rows:
+        membership_ids = [str(row.get("id")) for row in rows]
+        forget_missing_choice("pf_remove_membership", membership_ids)
         remove_id = st.selectbox(
             "Remove membership",
-            [str(row.get("id")) for row in rows],
+            membership_ids,
+            key="pf_remove_membership",
         )
         if st.button("Remove selected"):
             run_api(
