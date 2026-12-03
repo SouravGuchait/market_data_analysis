@@ -9,6 +9,7 @@ import streamlit as st
 from streamlit_app.api import endpoints
 from streamlit_app.api.cache import clear_read_caches
 from streamlit_app.api.errors import ApiError
+from streamlit_app.help_assistant.dialog import HelpAssistant, ask_help_button
 from streamlit_app.session import (
     ACCESS_KEY,
     REFRESH_KEY,
@@ -37,8 +38,8 @@ PAGES = {
 
 def _top_nav() -> str:
     brand_header(authenticated=True, username=_signed_in_label())
-    left, right = st.columns([5, 1])
-    with left:
+    nav, ask, account = st.columns([4.4, 1.2, 1.1])
+    with nav:
         page = st.pills(
             "Navigate",
             list(PAGES),
@@ -46,7 +47,10 @@ def _top_nav() -> str:
             label_visibility="collapsed",
             key="nav_pills",
         )
-    with right:
+    with ask:
+        if ask_help_button():
+            HelpAssistant().request_open()
+    with account:
         if st.button("Refresh", use_container_width=True):
             clear_read_caches()
             st.rerun()
@@ -87,6 +91,7 @@ def main() -> None:
         return
     page = _top_nav()
     PAGES[page]()
+    HelpAssistant().render_if_open()
 
 
 def _signed_in_label() -> str:
