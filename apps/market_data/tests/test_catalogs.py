@@ -18,7 +18,17 @@ def test_seed_exchanges_is_idempotent_and_loads_generator_catalogs():
         Currency.objects.count(),
     )
     call_command("seed_exchanges")
-    assert counts == (4, 10, 7, 3, 6)
+    assert counts == (4, 10, 8, 3, 6)
+    assert list(TickColumn.objects.order_by("position").values_list("name", flat=True)) == [
+        "exchange",
+        "symbol",
+        "trade_id",
+        "date",
+        "timestamp",
+        "price",
+        "size",
+        "side",
+    ]
     assert counts == (
         Exchange.objects.count(),
         GeneratorSymbol.objects.count(),
