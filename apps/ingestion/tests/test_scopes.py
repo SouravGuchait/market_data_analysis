@@ -541,8 +541,8 @@ def test_rejection_stage_negative_validation_marks_validation(
     _ = instrument
     chunk = tmp_path / "chunk_000001.csv"
     chunk.write_text(
-        "_source_row,exchange,symbol,timestamp,price,size\n"
-        "1,XNYS,ACME,2024-01-02T09:30:00Z,-1,100\n",
+        "_source_row,exchange,symbol,timestamp,price,size,side\n"
+        "1,XNYS,ACME,2024-01-02T09:30:00Z,-1,100,buy\n",
         encoding="utf-8",
     )
     processed = process_staged_chunk(
@@ -637,9 +637,9 @@ def test_pipeline_happy_tick_csv(
     write_file(
         inbox,
         "ticks.csv",
-        "exchange,symbol,timestamp,price,size,trade_id\n"
-        "XNYS,ACME,2024-01-02T09:30:00Z,10.5,100,T-1\n"
-        "XNYS,ACME,2024-01-02T09:31:00Z,10.6,50,T-2\n",
+        "exchange,symbol,timestamp,price,size,trade_id,side\n"
+        "XNYS,ACME,2024-01-02T09:30:00Z,10.5,100,T-1,buy\n"
+        "XNYS,ACME,2024-01-02T09:31:00Z,10.6,50,T-2,sell\n",
     )
     ingestion = _queued_ingestion(
         rule,

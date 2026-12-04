@@ -238,9 +238,9 @@ def test_tick_persistence_and_dedupe(
         inbox,
         "ticks.csv",
         (
-            "exchange,symbol,timestamp,price,size,trade_id\n"
-            "XNYS,ACME,2024-01-02T15:30:00-05:00,10.5,100,T1\n"
-            "XNYS,ACME,2024-01-02T15:31:00-05:00,10.6,50,T1\n"
+            "exchange,symbol,timestamp,price,size,trade_id,side\n"
+            "XNYS,ACME,2024-01-02T15:30:00-05:00,10.5,100,T1,buy\n"
+            "XNYS,ACME,2024-01-02T15:31:00-05:00,10.6,50,T1,sell\n"
         ),
     )
     ingestion = _queued_ingestion(rule, path, data_type=DataType.TICK_DATA)
@@ -251,7 +251,9 @@ def test_tick_persistence_and_dedupe(
     assert ingestion.state == IngestionState.SUCCESS
     assert ingestion.accepted_rows == 1
     assert ingestion.duplicate_rows == 1
-    assert Trade.objects.filter(instrument=instrument).count() == 1
+    stored = Trade.objects.get(instrument=instrument)
+    assert stored.side == "buy"
+    assert stored.exchange_trade_id == "T1"
 
 
 def _ingestion_for(rule, name: str) -> Ingestion:

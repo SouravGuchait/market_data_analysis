@@ -26,7 +26,7 @@ DAILY_HEADER = (
     "exchange,symbol,name,asset_class,currency,date,timestamp,"
     "open,high,low,close,adjusted_close,volume\n"
 )
-TICK_HEADER = "exchange,symbol,timestamp,price,size,trade_id\n"
+TICK_HEADER = "exchange,symbol,timestamp,price,size,trade_id,side\n"
 _VOLUME_RULE = {
     "rule_id": "positive_volume",
     "column": "volume",
@@ -109,6 +109,18 @@ def _good_daily_row(volume: int) -> str:
     return (
         f"XNYS,ACME,Acme,equity,USD,2024-01-02,2024-01-02T16:00:00-05:00,10,12,9,11,11,{volume}\n"
     )
+
+
+def _finish_queued_worker(ingestion_id: object) -> None:
+    """Process a row that a real broker only queued.
+
+    Eager Celery runs the task inside ``on_commit``. Integration tests publish
+    to RabbitMQ and leave the row queued until a worker claims it.
+    """
+
+    if not Ingestion.objects.filter(pk=ingestion_id, state=IngestionState.QUEUED).exists():
+        return
+    run_ingestion_worker(str(ingestion_id), task_id="apply-worker")
 
 
 def test_owned_file_stays_staged_until_rules_are_approved(
@@ -200,7 +212,7 @@ def test_apply_commits_only_the_asset_type_with_stored_rules(
     tick_path = write_file(
         inbox,
         "both_ticks.csv",
-        TICK_HEADER + "XNYS,ACME,2024-01-02T15:30:00-05:00,10.5,100,T1\n",
+        TICK_HEADER + "XNYS,ACME,2024-01-02T15:30:00-05:00,10.5,100,T1,buy\n",
     )
     tick = _queued(rule, tick_path, owner, DataType.TICK_DATA)
     run_ingestion_worker(str(daily.pk), task_id="hold-daily")
@@ -231,6 +243,7 @@ def test_apply_commits_only_the_asset_type_with_stored_rules(
     store_approved_rules(owner, "ohlcv", [_VOLUME_RULE])
     with django_capture_on_commit_callbacks(execute=True):
         applied = _api(client.post(reverse("ingestion-apply"), {}, format="json"))
+    _finish_queued_worker(daily.pk)
 
     assert applied.status_code == 200
     body = _data(applied)
@@ -261,6 +274,7 @@ def test_apply_commits_only_the_asset_type_with_stored_rules(
                 format="json",
             )
         )
+    _finish_queued_worker(tick.pk)
 
     assert tick_apply.status_code == 200
     tick.refresh_from_db()
@@ -280,7 +294,7 @@ def test_two_approved_tick_sets_insert_only_the_chosen_one(
     path = write_file(
         inbox,
         "choice_ticks.csv",
-        TICK_HEADER + "XNYS,ACME,2024-01-02T15:30:00-05:00,10.5,100,T1\n",
+        TICK_HEADER + "XNYS,ACME,2024-01-02T15:30:00-05:00,10.5,100,T1,buy\n",
     )
     ingestion = _queued(rule, path, owner, DataType.TICK_DATA)
     loose = store_approved_rules(owner, "tick", [_PRICE_RULE], name="Loose ticks")
@@ -316,6 +330,7 @@ def test_two_approved_tick_sets_insert_only_the_chosen_one(
                 format="json",
             )
         )
+    _finish_queued_worker(ingestion.pk)
 
     assert chosen.status_code == 200
     ingestion.refresh_from_db()
