@@ -365,7 +365,9 @@ def test_working_logo_is_shown_before_the_model_is_called(
 
     assert order[0] == "logo"
     assert order.index("logo") < order.index("request")
-    assert _ScriptedClient.calls == [("How is RSI calculated?", app.session_state["assistant_conversation_id"])]
+    assert _ScriptedClient.calls == [
+        ("How is RSI calculated?", app.session_state["assistant_conversation_id"])
+    ]
 
 
 def test_approve_query_shows_only_the_result_rows(monkeypatch: pytest.MonkeyPatch) -> None:

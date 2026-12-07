@@ -75,9 +75,7 @@ class ConversationBook:
         self._append(Turn("assistant", text, detail))
 
     def apply_decision(self, approval_id: str, text: str, table: QueryTable | None) -> None:
-        self._state[TURNS_KEY] = [
-            _decided(turn, approval_id, text, table) for turn in self.turns()
-        ]
+        self._state[TURNS_KEY] = [_decided(turn, approval_id, text, table) for turn in self.turns()]
 
     def _append(self, turn: Turn) -> None:
         self._state[TURNS_KEY] = [*self.turns(), turn]

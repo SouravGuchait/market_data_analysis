@@ -311,9 +311,7 @@ def _number_text(value: object) -> str | None:
 
 def _pairs(value: object) -> tuple[tuple[str, str], ...]:
     row = _mapping(value)
-    return tuple(
-        (key, item) for key, item in row.items() if isinstance(item, str) and item != ""
-    )
+    return tuple((key, item) for key, item in row.items() if isinstance(item, str) and item != "")
 
 
 def _strings(value: object) -> tuple[str, ...]:
