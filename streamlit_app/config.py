@@ -28,6 +28,18 @@ def request_timeout_seconds() -> float:
 
 
 @lru_cache(maxsize=1)
+def assistant_timeout_seconds() -> float:
+    """Ask / Help waits out the model. The short API timeout closes that call early."""
+
+    raw = os.environ.get("MDA_ASSISTANT_TIMEOUT_SECONDS", "180")
+    try:
+        configured = float(raw)
+    except ValueError:
+        configured = 180.0
+    return max(configured, request_timeout_seconds(), 1.0)
+
+
+@lru_cache(maxsize=1)
 def import_timeout_seconds() -> float:
     """Longer timeout for imports that download many objects before responding."""
 

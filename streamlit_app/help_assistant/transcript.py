@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Protocol
 from uuid import uuid4
 
@@ -9,6 +10,8 @@ from streamlit_app.help_assistant.models import (
     CONVERSATION_KEY,
     TURNS_KEY,
     AssistantReply,
+    QueryReview,
+    QueryTable,
     SeriesIdentity,
     Turn,
     TurnDetail,
@@ -71,6 +74,11 @@ class ConversationBook:
         detail = TurnDetail("", "failed", (), (), "", ())
         self._append(Turn("assistant", text, detail))
 
+    def apply_decision(self, approval_id: str, text: str, table: QueryTable | None) -> None:
+        self._state[TURNS_KEY] = [
+            _decided(turn, approval_id, text, table) for turn in self.turns()
+        ]
+
     def _append(self, turn: Turn) -> None:
         self._state[TURNS_KEY] = [*self.turns(), turn]
 
@@ -84,8 +92,28 @@ def turn_from_reply(reply: AssistantReply, thoughts: tuple[str, ...] = ()) -> Tu
         snapshot.observations,
         series_caption(snapshot.identity),
         thoughts,
+        _review(reply),
     )
     return Turn("assistant", reply.answer, detail)
+
+
+def _review(reply: AssistantReply) -> QueryReview | None:
+    if reply.approval is None:
+        return None
+    return QueryReview(reply.approval, None)
+
+
+def _decided(turn: Turn, approval_id: str, text: str, table: QueryTable | None) -> Turn:
+    review = turn.detail.review
+    if review is None or review.approval.approval_id != approval_id:
+        return turn
+    status = "executed" if table is not None else "rejected"
+    detail = replace(
+        turn.detail,
+        status=status,
+        review=QueryReview(replace(review.approval, status=status), table),
+    )
+    return replace(turn, text=text, detail=detail)
 
 
 def series_caption(identity: SeriesIdentity) -> str:

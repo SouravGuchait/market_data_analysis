@@ -9,12 +9,15 @@ import httpx
 
 from streamlit_app.help_assistant.models import (
     AnalyticsSnapshot,
+    ApprovalOutcome,
     AssistantError,
     AssistantReply,
     Observation,
     Presentation,
+    QueryTable,
     SeriesIdentity,
     SourceBadge,
+    SqlApproval,
     message_for_status,
 )
 
@@ -94,7 +97,22 @@ def _unified(body: Mapping[str, object]) -> AssistantReply:
         intent=_string(body.get("intent")),
         status=_status(body.get("status")),
         presentation=Presentation(_sources(body.get("sources")), _snapshot(data)),
+        approval=_approval(body.get("mysql_approval")),
     )
+
+
+def outcome_from_response(response: httpx.Response) -> ApprovalOutcome:
+    payload = _json_object(response)
+    failed = response.status_code >= HTTPStatus.BAD_REQUEST or payload.get("success") is False
+    if failed:
+        raise AssistantError(
+            message_for_status(response.status_code, payload),
+            response.status_code,
+        )
+    data = _mapping(payload.get("data"))
+    if "rows" not in data:
+        return ApprovalOutcome("The query was not approved.", None)
+    return ApprovalOutcome(_result_text(data), _query_table(data))
 
 
 def _plain_chat(body: Mapping[str, object]) -> AssistantReply:
@@ -226,6 +244,89 @@ def _json_object(response: httpx.Response) -> dict[str, object]:
 
 def _text_field(body: Mapping[str, object], key: str) -> bool:
     return isinstance(body.get(key), str)
+
+
+def _approval(value: object) -> SqlApproval | None:
+    row = _mapping(value)
+    approval_id = _string(row.get("approval_id"))
+    sql = _string(row.get("sql"))
+    if approval_id == "" or sql == "":
+        return None
+    return SqlApproval(
+        approval_id,
+        sql,
+        _pairs(row.get("parameters")),
+        _string(row.get("database")),
+        _strings(row.get("views")),
+        _string(row.get("scope")),
+        _window(row.get("row_limit")),
+        _string(row.get("django_gap")),
+        _string(row.get("expires_at")),
+        _status(row.get("status")),
+    )
+
+
+def _query_table(data: Mapping[str, object]) -> QueryTable:
+    columns = _strings(data.get("columns"))
+    return QueryTable(columns, _query_rows(data.get("rows"), columns), data.get("limited") is True)
+
+
+def _query_rows(
+    value: object,
+    columns: tuple[str, ...],
+) -> tuple[tuple[tuple[str, str | None], ...], ...]:
+    if not isinstance(value, list):
+        return ()
+    found: list[tuple[tuple[str, str | None], ...]] = []
+    for item in value:
+        parsed = _query_row(item, columns)
+        if parsed is not None:
+            found.append(parsed)
+    return tuple(found)
+
+
+def _query_row(
+    item: object,
+    columns: tuple[str, ...],
+) -> tuple[tuple[str, str | None], ...] | None:
+    if not isinstance(item, dict):
+        return None
+    row = _row(item)
+    return tuple((name, _cell(row.get(name))) for name in columns)
+
+
+def _cell(value: object) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value
+    return _number_text(value)
+
+
+def _number_text(value: object) -> str | None:
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        return str(value)
+    return None
+
+
+def _pairs(value: object) -> tuple[tuple[str, str], ...]:
+    row = _mapping(value)
+    return tuple(
+        (key, item) for key, item in row.items() if isinstance(item, str) and item != ""
+    )
+
+
+def _strings(value: object) -> tuple[str, ...]:
+    if not isinstance(value, list):
+        return ()
+    return tuple(item for item in value if isinstance(item, str) and item)
+
+
+def _result_text(data: Mapping[str, object]) -> str:
+    text = _string(data.get("answer"))
+    if text:
+        return text
+    return "The approved query finished."
 
 
 def _status(value: object) -> str:

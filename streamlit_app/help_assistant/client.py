@@ -3,23 +3,26 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
+import re
+from collections.abc import Callable, Iterator
 from http import HTTPStatus
 
 import httpx
 
-from streamlit_app.config import ai_base_url, request_timeout_seconds
+from streamlit_app.config import ai_base_url, assistant_timeout_seconds
 from streamlit_app.help_assistant.models import (
     CHAT_PATH,
     STREAM_PATH,
+    ApprovalOutcome,
     AssistantError,
     AssistantReply,
     message_for_status,
 )
-from streamlit_app.help_assistant.parse import reply_from_response
+from streamlit_app.help_assistant.parse import outcome_from_response, reply_from_response
 from streamlit_app.help_assistant.sse import StreamUpdate, replay, updates_from_frames
 
 logger = logging.getLogger(__name__)
+_APPROVAL_ID = re.compile(r"^[0-9a-f]{32}$")
 
 
 class HelpAssistantClient:
@@ -28,7 +31,7 @@ class HelpAssistantClient:
     def __init__(self, access_token: str, *, base_url: str | None = None) -> None:
         self._token = access_token
         self._base_url = (base_url or ai_base_url()).rstrip("/")
-        self._client = httpx.Client(timeout=request_timeout_seconds())
+        self._client = httpx.Client(timeout=_assistant_timeout())
 
     def close(self) -> None:
         self._client.close()
@@ -37,6 +40,14 @@ class HelpAssistantClient:
         self._require_token()
         response = self._send(message, conversation_id)
         return reply_from_response(response)
+
+    def decide(self, approval_id: str, *, approve: bool) -> ApprovalOutcome:
+        """Approve or reject one MySQL fallback query. Approve returns the rows."""
+
+        self._require_token()
+        _require_approval_id(approval_id)
+        response = self._guard(lambda: self._post_decision(approval_id, approve))
+        return outcome_from_response(response)
 
     def iter_updates(self, message: str, conversation_id: str) -> Iterator[StreamUpdate]:
         """Stream SSE tokens. A missing stream route replays the JSON answer."""
@@ -53,8 +64,11 @@ class HelpAssistantClient:
         raise AssistantError("Not authenticated", int(HTTPStatus.UNAUTHORIZED))
 
     def _send(self, message: str, conversation_id: str) -> httpx.Response:
+        return self._guard(lambda: self._post(message, conversation_id))
+
+    def _guard(self, call: Callable[[], httpx.Response]) -> httpx.Response:
         try:
-            return self._post(message, conversation_id)
+            return call()
         except httpx.TimeoutException as exc:
             logger.warning("Help assistant timed out")
             raise AssistantError(
@@ -67,6 +81,13 @@ class HelpAssistantClient:
                 "The assistant is temporarily unavailable.",
                 int(HTTPStatus.SERVICE_UNAVAILABLE),
             ) from exc
+
+    def _post_decision(self, approval_id: str, approve: bool) -> httpx.Response:
+        return self._client.post(
+            f"{self._base_url}{_decision_path(approval_id, approve)}",
+            headers=self._headers("application/json"),
+            json={"comment": ""},
+        )
 
     def _post(self, message: str, conversation_id: str) -> httpx.Response:
         return self._client.post(
@@ -112,6 +133,22 @@ class HelpAssistantClient:
 
 class _StreamMissing(Exception):
     """The AI service has no SSE route yet."""
+
+
+def _require_approval_id(approval_id: str) -> None:
+    if _APPROVAL_ID.fullmatch(approval_id):
+        return
+    raise AssistantError("That approval request is not valid.", int(HTTPStatus.BAD_REQUEST))
+
+
+def _decision_path(approval_id: str, approve: bool) -> str:
+    action = "approve" if approve else "reject"
+    return f"/api/v1/mysql/approvals/{approval_id}/{action}"
+
+
+def _assistant_timeout() -> httpx.Timeout:
+    wait = assistant_timeout_seconds()
+    return httpx.Timeout(connect=30.0, read=wait, write=30.0, pool=30.0)
 
 
 def _raise_for_status(response: httpx.Response) -> None:

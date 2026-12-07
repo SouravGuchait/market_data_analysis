@@ -12,7 +12,12 @@ STREAM_PATH = "/api/v1/assistant/chat/stream/"
 CONVERSATION_KEY = "assistant_conversation_id"
 OPEN_KEY = "help_assistant_open"
 TURNS_KEY = "help_assistant_turns"
+PENDING_KEY = "help_assistant_pending"
+PHASE_KEY = "help_assistant_phase"
+PHASE_LOGO = "logo"
+PHASE_FETCH = "fetch"
 ANALYTICS_INTENT = "analytics"
+WORKING_TEXT = "Working on your question"
 
 _FIXED_MESSAGES: dict[int, str] = {
     int(HTTPStatus.UNAUTHORIZED): "Your session expired. Log out and sign in again.",
@@ -77,12 +82,50 @@ class Presentation:
 
 
 @dataclass(frozen=True)
+class SqlApproval:
+    """Exact read query the user must accept before MySQL runs."""
+
+    approval_id: str
+    sql: str
+    parameters: tuple[tuple[str, str], ...]
+    database: str
+    views: tuple[str, ...]
+    scope: str
+    row_limit: int
+    django_gap: str
+    expires_at: str
+    status: str
+
+
+@dataclass(frozen=True)
+class QueryTable:
+    """Rows returned after the user approves the fallback query."""
+
+    columns: tuple[str, ...]
+    rows: tuple[tuple[tuple[str, str | None], ...], ...]
+    limited: bool
+
+
+@dataclass(frozen=True)
+class QueryReview:
+    approval: SqlApproval
+    table: QueryTable | None
+
+
+@dataclass(frozen=True)
+class ApprovalOutcome:
+    text: str
+    table: QueryTable | None
+
+
+@dataclass(frozen=True)
 class AssistantReply:
     conversation_id: str
     answer: str
     intent: str
     status: str
     presentation: Presentation
+    approval: SqlApproval | None = None
 
 
 @dataclass(frozen=True)
@@ -93,6 +136,7 @@ class TurnDetail:
     observations: tuple[Observation, ...]
     caption: str
     thoughts: tuple[str, ...]
+    review: QueryReview | None = None
 
     @staticmethod
     def empty() -> TurnDetail:

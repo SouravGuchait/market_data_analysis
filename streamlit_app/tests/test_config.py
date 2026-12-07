@@ -35,6 +35,43 @@ def test_timeout_fallback(monkeypatch: object) -> None:
     config.request_timeout_seconds.cache_clear()
 
 
+def test_assistant_timeout_default(monkeypatch: object) -> None:
+    from _pytest.monkeypatch import MonkeyPatch
+
+    assert isinstance(monkeypatch, MonkeyPatch)
+    monkeypatch.delenv("MDA_ASSISTANT_TIMEOUT_SECONDS", raising=False)
+    monkeypatch.delenv("MDA_API_TIMEOUT_SECONDS", raising=False)
+    config.request_timeout_seconds.cache_clear()
+    config.assistant_timeout_seconds.cache_clear()
+    assert config.assistant_timeout_seconds() == 180.0
+    config.assistant_timeout_seconds.cache_clear()
+
+
+def test_assistant_timeout_fallback(monkeypatch: object) -> None:
+    from _pytest.monkeypatch import MonkeyPatch
+
+    assert isinstance(monkeypatch, MonkeyPatch)
+    monkeypatch.setenv("MDA_ASSISTANT_TIMEOUT_SECONDS", "not-a-number")
+    monkeypatch.delenv("MDA_API_TIMEOUT_SECONDS", raising=False)
+    config.request_timeout_seconds.cache_clear()
+    config.assistant_timeout_seconds.cache_clear()
+    assert config.assistant_timeout_seconds() == 180.0
+    config.assistant_timeout_seconds.cache_clear()
+
+
+def test_assistant_timeout_never_below_request_timeout(monkeypatch: object) -> None:
+    from _pytest.monkeypatch import MonkeyPatch
+
+    assert isinstance(monkeypatch, MonkeyPatch)
+    monkeypatch.setenv("MDA_ASSISTANT_TIMEOUT_SECONDS", "60")
+    monkeypatch.setenv("MDA_API_TIMEOUT_SECONDS", "240")
+    config.request_timeout_seconds.cache_clear()
+    config.assistant_timeout_seconds.cache_clear()
+    assert config.assistant_timeout_seconds() == 240.0
+    config.assistant_timeout_seconds.cache_clear()
+    config.request_timeout_seconds.cache_clear()
+
+
 def test_import_timeout_default(monkeypatch: object) -> None:
     from _pytest.monkeypatch import MonkeyPatch
 

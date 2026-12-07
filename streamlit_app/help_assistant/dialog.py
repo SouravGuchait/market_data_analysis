@@ -10,14 +10,27 @@ import streamlit as st
 from streamlit_app.help_assistant.client import HelpAssistantClient
 from streamlit_app.help_assistant.models import (
     OPEN_KEY,
+    PENDING_KEY,
+    PHASE_FETCH,
+    PHASE_KEY,
+    PHASE_LOGO,
+    WORKING_TEXT,
     AssistantError,
     AssistantReply,
+    QueryTable,
+    SqlApproval,
     Turn,
 )
 from streamlit_app.help_assistant.sse import ReplyUpdate, StatusUpdate, TokenUpdate
 from streamlit_app.help_assistant.transcript import ConversationBook, turn_from_reply
-from streamlit_app.help_assistant.view_model import chart_columns, chart_records, shows_series
+from streamlit_app.help_assistant.view_model import (
+    chart_columns,
+    chart_records,
+    result_records,
+    shows_series,
+)
 from streamlit_app.session import ACCESS_KEY
+from streamlit_app.ui.theme import frontier_badge
 
 _STARTERS = (
     "Explain how RSI is calculated",
@@ -54,6 +67,8 @@ class HelpAssistant:
         self._controls(book)
         self._starters(book)
         self._history(book)
+        if self._resume(book):
+            return
         self._composer(book)
         self._close()
 
@@ -62,6 +77,7 @@ class HelpAssistant:
         left.caption("Ask a documentation or portfolio analytics question.")
         if right.button("New Conversation", use_container_width=True):
             book.reset()
+            _clear_pending()
             st.rerun()
 
     def _starters(self, book: ConversationBook) -> None:
@@ -70,13 +86,13 @@ class HelpAssistant:
         columns = st.columns(len(_STARTERS))
         for index, prompt in enumerate(_STARTERS):
             if columns[index].button(prompt, key=f"help_prompt_{index}", use_container_width=True):
-                self._submit(book, prompt)
+                self._queue(book, prompt)
 
     def _history(self, book: ConversationBook) -> None:
         for turn in book.turns():
-            self._turn(turn)
+            self._turn(book, turn)
 
-    def _turn(self, turn: Turn) -> None:
+    def _turn(self, book: ConversationBook, turn: Turn) -> None:
         with st.chat_message(turn.role):
             _thoughts(turn.detail.thoughts)
             if turn.detail.caption:
@@ -84,18 +100,36 @@ class HelpAssistant:
             st.markdown(turn.text)
             if shows_series(turn):
                 _series(turn)
+            _review(book, turn)
 
     def _composer(self, book: ConversationBook) -> None:
         message = st.chat_input("Ask about the platform or your data")
         if not isinstance(message, str) or not message.strip():
             return
-        self._submit(book, message.strip())
+        self._queue(book, message.strip())
 
-    def _submit(self, book: ConversationBook, message: str) -> None:
+    def _queue(self, book: ConversationBook, message: str) -> None:
         book.add_user(message)
-        with st.chat_message("user"):
-            st.markdown(message)
-        self._stream_reply(book, message)
+        st.session_state[PENDING_KEY] = message
+        st.session_state[PHASE_KEY] = PHASE_LOGO
+        st.rerun()
+
+    def _resume(self, book: ConversationBook) -> bool:
+        pending = _pending_text()
+        if pending == "":
+            return False
+        if st.session_state.get(PHASE_KEY) == PHASE_LOGO:
+            _show_working()
+            st.session_state[PHASE_KEY] = PHASE_FETCH
+            st.rerun()
+        self._finish_pending(book, pending)
+        return True
+
+    def _finish_pending(self, book: ConversationBook, pending: str) -> None:
+        try:
+            self._stream_reply(book, pending)
+        finally:
+            _clear_pending()
         st.rerun()
 
     def _stream_reply(self, book: ConversationBook, message: str) -> None:
@@ -138,6 +172,7 @@ def _stream_bubble(
     found: list[AssistantReply] = []
     thoughts: list[str] = []
     with st.chat_message("assistant"):
+        _show_working()
         st.write_stream(_pieces(client, conversation_id, message, found, thoughts))
         reply = _finished(found)
         _maybe_series(turn_from_reply(reply))
@@ -165,6 +200,23 @@ def _pieces(
             found.append(update.reply)
 
 
+def _show_working() -> None:
+    st.markdown(frontier_badge(WORKING_TEXT), unsafe_allow_html=True)
+
+
+def _pending_text() -> str:
+    phase = st.session_state.get(PHASE_KEY, "")
+    pending = st.session_state.get(PENDING_KEY, "")
+    if phase not in {PHASE_LOGO, PHASE_FETCH} or not isinstance(pending, str):
+        return ""
+    return pending
+
+
+def _clear_pending() -> None:
+    st.session_state[PHASE_KEY] = ""
+    st.session_state[PENDING_KEY] = ""
+
+
 def _thoughts(lines: tuple[str, ...]) -> None:
     if not lines:
         return
@@ -177,6 +229,47 @@ def _finished(found: list[AssistantReply]) -> AssistantReply:
     if found:
         return found[-1]
     raise AssistantError("The assistant ended without an answer.", int(HTTPStatus.BAD_GATEWAY))
+
+
+def _review(book: ConversationBook, turn: Turn) -> None:
+    review = turn.detail.review
+    if review is None:
+        return
+    if review.table is not None:
+        _result_table(review.table)
+        return
+    if review.approval.status == "pending":
+        _pending_sql(book, review.approval)
+
+
+def _pending_sql(book: ConversationBook, approval: SqlApproval) -> None:
+    if approval.django_gap:
+        st.caption(approval.django_gap)
+    st.code(approval.sql, language="sql")
+    approve, reject = st.columns(2)
+    if approve.button("Approve query", key=f"approve_{approval.approval_id}"):
+        _decide(book, approval.approval_id, approved=True)
+    if reject.button("Reject query", key=f"reject_{approval.approval_id}"):
+        _decide(book, approval.approval_id, approved=False)
+
+
+def _decide(book: ConversationBook, approval_id: str, *, approved: bool) -> None:
+    client = HelpAssistantClient(_access_token())
+    try:
+        outcome = client.decide(approval_id, approve=approved)
+    except AssistantError as exc:
+        st.error(exc.message)
+        return
+    finally:
+        client.close()
+    book.apply_decision(approval_id, outcome.text, outcome.table)
+    st.rerun()
+
+
+def _result_table(table: QueryTable) -> None:
+    st.dataframe(result_records(table), use_container_width=True, hide_index=True)
+    if table.limited:
+        st.caption("The returned rows were limited and are not the complete dataset.")
 
 
 def _maybe_series(turn: Turn) -> None:

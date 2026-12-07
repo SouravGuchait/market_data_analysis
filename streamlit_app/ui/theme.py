@@ -81,10 +81,17 @@ div[data-testid="stDataFrame"] { border: 1px solid var(--mda-border); border-rad
   border-radius: 999px; padding: 0.4rem 0.85rem 0.4rem 0.45rem;
 }
 .mda-frontier-mark {
-  width: 1.35rem; height: 1.35rem; border-radius: 50%;
+  flex: 0 0 1.35rem;
+  width: 1.35rem; height: 1.35rem; min-width: 1.35rem; min-height: 1.35rem;
+  border-radius: 50%;
   background: conic-gradient(from 0deg, #2dd4bf, #38bdf8, #a78bfa, #2dd4bf);
   animation: mda-frontier-spin 1.1s linear infinite;
   box-shadow: 0 0 12px rgba(45, 212, 191, 0.45);
+}
+[data-testid="stDialog"] .mda-frontier,
+[data-testid="stDialog"] .mda-frontier-mark {
+  opacity: 1;
+  visibility: visible;
 }
 .mda-frontier-text { color: var(--mda-text); font-size: 0.92rem; font-weight: 600; }
 @keyframes mda-frontier-spin { to { transform: rotate(360deg); } }
