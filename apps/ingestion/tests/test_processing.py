@@ -9,6 +9,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 from django.contrib.auth.models import User
+from django.db import OperationalError, transaction
 from django.utils import timezone
 
 from apps.audit.models import AuditAction, AuditEvent, AuditStatus
@@ -24,7 +25,10 @@ from apps.ingestion.models import (
     RejectedRow,
     StorageBackend,
 )
+from apps.ingestion.parsers.dataframe_processor import ProcessedChunk
+from apps.ingestion.parsers.validation import empty_rejection_frame
 from apps.ingestion.persist_trades import _ParsedTrade, persist_trade_dataframe
+from apps.ingestion.processing import persist_processed_chunk
 from apps.ingestion.tasks import process_ingestion_file
 from apps.ingestion.tests.conftest import store_approved_rules
 from apps.ingestion.user_services import retry_owned_ingestion
@@ -457,6 +461,65 @@ def test_raced_candle_insert_is_a_duplicate(
     assert result.inserted == 0
     assert result.duplicates == 1
     assert DailyOHLCV.objects.filter(instrument=instrument).count() == 1
+
+
+def _deadlock() -> OperationalError:
+    return OperationalError(1213, "Deadlock found when trying to get lock")
+
+
+@pytest.mark.django_db
+def test_deadlock_inside_the_chunk_transaction_is_not_retried(
+    instrument: Instrument,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _ = instrument
+    calls = {"count": 0}
+
+    def fail_insert(*_args: object, **_kwargs: object) -> None:
+        calls["count"] += 1
+        raise _deadlock()
+
+    monkeypatch.setattr(DailyOHLCV.objects, "bulk_create", fail_insert)
+    with pytest.raises(OperationalError), transaction.atomic():
+        persist_ohlcv.persist_ohlcv_dataframe(_candle_frame())
+    assert calls["count"] == 1
+
+
+@pytest.mark.django_db
+def test_chunk_commit_retries_a_deadlock_on_a_new_transaction(
+    rule,
+    instrument: Instrument,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = {"count": 0}
+    real_insert = DailyOHLCV.objects.bulk_create
+
+    def fail_once(
+        objs: list[DailyOHLCV],
+        batch_size: int | None = None,
+        ignore_conflicts: bool = False,
+    ) -> list[DailyOHLCV]:
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise _deadlock()
+        return real_insert(objs, batch_size=batch_size, ignore_conflicts=ignore_conflicts)
+
+    monkeypatch.setattr(DailyOHLCV.objects, "bulk_create", fail_once)
+    ingestion = _ingestion_for(rule, "daily-deadlock.csv")
+    ingestion.data_type = DataType.DAILY_OHLCV
+    ingestion.save(update_fields=["data_type", "updated_at"])
+    empty = empty_rejection_frame()
+    persist_processed_chunk(
+        ingestion,
+        1,
+        ProcessedChunk(Path("chunk.csv"), _candle_frame(), empty, empty),
+    )
+
+    assert calls["count"] == 2
+    assert DailyOHLCV.objects.filter(instrument=instrument).count() == 1
+    batch = IngestionBatch.objects.get(ingestion=ingestion, batch_number=1)
+    assert batch.status == BatchStatus.COMPLETED
+    assert batch.accepted_rows == 1
 
 
 @pytest.mark.django_db

@@ -220,8 +220,12 @@ def _inserted_count(trades: list[Trade]) -> int:
 def _insert_trades(to_create: list[Trade]) -> int:
     """Insert trades, counting rows lost to a concurrent duplicate as not inserted."""
 
-    Trade.objects.bulk_create(to_create, batch_size=500, ignore_conflicts=True)
-    return _inserted_count(to_create)
+    ordered = sorted(
+        to_create,
+        key=lambda row: (row.exchange.pk, row.instrument.pk, row.deduplication_key),
+    )
+    Trade.objects.bulk_create(ordered, batch_size=500, ignore_conflicts=True)
+    return _inserted_count(ordered)
 
 
 def persist_trade_dataframe(frame: pd.DataFrame, ingestion: Ingestion) -> TradePersistResult:

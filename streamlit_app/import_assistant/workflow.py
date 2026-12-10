@@ -130,9 +130,11 @@ def _fetch_rules(state: AssistantState, django: DjangoPort, ai: AiPort) -> Assis
 
 def _save_rules(state: AssistantState, django: DjangoPort, ai: AiPort) -> AssistantState:
     current = _ensure_saving(state)
-    if not current.ready:
-        return replace(current, phase="polling_apply", poll_ticks=0)
-    return _apply_head(current, django, ai)
+    while current.ready and current.phase != "blocked":
+        current = _apply_head(current, django, ai)
+    if current.phase == "blocked":
+        return current
+    return replace(current, phase="polling_apply", poll_ticks=0)
 
 
 def _poll_apply(state: AssistantState, django: DjangoPort, ai: AiPort) -> AssistantState:

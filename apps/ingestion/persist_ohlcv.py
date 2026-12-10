@@ -221,8 +221,7 @@ def _insert_candles(
     if not to_create:
         return 0, 0, []
     try:
-        with transaction.atomic():
-            DailyOHLCV.objects.bulk_create(to_create, batch_size=500)
+        _bulk_insert(to_create, ignore_conflicts=False)
     except IntegrityError:
         return _insert_after_race(parsed)
     return len(to_create), 0, []
@@ -235,5 +234,17 @@ def _insert_after_race(
 
     to_create, duplicates, conflicts = _classify(parsed, _existing_map(parsed))
     if to_create:
-        DailyOHLCV.objects.bulk_create(to_create, batch_size=500, ignore_conflicts=True)
+        _bulk_insert(to_create, ignore_conflicts=True)
     return len(to_create), duplicates, conflicts
+
+
+def _bulk_insert(rows: list[DailyOHLCV], *, ignore_conflicts: bool) -> None:
+    """Insert in unique-key order so concurrent chunks lock rows the same way."""
+
+    ordered = sorted(rows, key=lambda row: (row.instrument.pk, row.trading_date))
+    _create_candles(ordered, ignore_conflicts)
+
+
+def _create_candles(rows: list[DailyOHLCV], ignore_conflicts: bool) -> None:
+    with transaction.atomic():
+        DailyOHLCV.objects.bulk_create(rows, batch_size=500, ignore_conflicts=ignore_conflicts)

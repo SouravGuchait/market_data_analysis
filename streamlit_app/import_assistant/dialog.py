@@ -37,6 +37,7 @@ from streamlit_app.ui.theme import frontier_badge
 OPEN_KEY = "import_assistant_open"
 STATE_KEY = "import_assistant_state"
 EDIT_KEY = "import_assistant_editing"
+RUN_KEY = "import_assistant_running"
 
 
 def queue_import_dialog(backends: tuple[str, ...], storage_prefix: str) -> None:
@@ -86,9 +87,15 @@ def _advanced(
 ) -> AssistantState:
     if not is_automatic(state):
         return state
-    updated = advance(state, gateway, ai)
-    _save_state(updated)
-    return updated
+    if st.session_state.get(RUN_KEY) is True:
+        return state
+    st.session_state[RUN_KEY] = True
+    try:
+        updated = advance(state, gateway, ai)
+        _save_state(updated)
+        return updated
+    finally:
+        st.session_state[RUN_KEY] = False
 
 
 def _paint(state: AssistantState, gateway: HttpDjangoGateway, ai: RulesAiClient) -> None:

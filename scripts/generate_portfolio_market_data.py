@@ -1,11 +1,11 @@
 # pyright: reportAny=false, reportExplicitAny=false
-"""Generate market-data files for one user's portfolio.
+"""Generate market-data files for one portfolio.
 
-The current user is taken from a JWT access token. A missing or invalid token
-stops the script as not authenticated. The same catalog load as
-``scripts/seed_dashboard_demo.sh`` runs first (exchanges, then instruments).
-Those seeded listings are attached to that user's portfolio. Missing listings
-are created only when the catalog is shorter than ``--instruments``.
+The portfolio is selected by ``--portfolio`` name. No login token or username
+is required. The same catalog load as ``scripts/seed_dashboard_demo.sh`` runs
+first (exchanges, then instruments). Those seeded listings are attached to
+that portfolio. Missing listings are created only when the catalog is shorter
+than ``--instruments``.
 
 Each run uses a fresh random seed unless --seed is set. The first trading day
 is the next weekday after stored candles, stored trades, and files already
@@ -29,17 +29,18 @@ writes each of those files as csv, json, jsonl, and xlsx. Tick rows come from
 
 Examples:
     python3 scripts/generate_portfolio_market_data.py \\
-        --access-token "$MDA_ACCESS_TOKEN" --portfolio "Core book" --instruments 5 \\
-        --ticks-per-day 20 --formats csv --output-dir sample_data
+        --portfolio "Legal Asset" --instruments 5 \\
+        --ticks-per-day 20 --start-date 2026-12-08 --output-dir sample_data
 
     python3 scripts/generate_portfolio_market_data.py \\
-        --access-token "$MDA_ACCESS_TOKEN" --portfolio "Core book" --instruments 5 \\
+        --portfolio "Legal Asset" --instruments 5 \\
         --start-date 2024-01-02 --end-date 2024-03-29 --output-dir sample_data
 """
 
 from __future__ import annotations
 
 import argparse
+import calendar
 import csv
 import json
 import logging
@@ -48,7 +49,7 @@ import secrets
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -86,7 +87,7 @@ _SYMBOL_KEY = "symbol"
 
 @dataclass(frozen=True)
 class _Ready:
-    """Authenticated portfolio and the listings that will be written."""
+    """Portfolio and the listings that will be written."""
 
     username: str
     portfolio_id: str
@@ -114,7 +115,6 @@ class WriteOptions:
 class Args(argparse.Namespace):
     """Typed view of the CLI arguments."""
 
-    access_token: str | None = None
     portfolio: str = ""
     instruments: int = 1
     days: int | None = None
@@ -133,21 +133,16 @@ class Args(argparse.Namespace):
 def parse_args(argv: list[str] | None = None) -> Args:
     parser = argparse.ArgumentParser(
         description=(
-            "Attach instruments to one user's portfolio and write synthetic "
+            "Attach instruments to the named portfolio and write synthetic "
             "OHLCV and tick files that do not repeat stored dates."
         )
     )
-    _ = parser.add_argument(
-        "--access-token",
-        default=os.environ.get("MDA_ACCESS_TOKEN"),
-        help="JWT access token for the current user (default: MDA_ACCESS_TOKEN).",
-    )
-    _ = parser.add_argument("--portfolio", required=True, help="portfolio name for that user")
+    _ = parser.add_argument("--portfolio", required=True, help="portfolio name")
     _ = parser.add_argument(
         "--instruments",
         type=int,
         required=True,
-        help="how many of that user's portfolio instruments to generate",
+        help="how many of that portfolio's instruments to generate",
     )
     _ = parser.add_argument(
         "--days",
@@ -203,7 +198,11 @@ def parse_args(argv: list[str] | None = None) -> Args:
         default=["csv", "json", "jsonl", "xlsx"],
         help="file formats (default: csv json jsonl xlsx)",
     )
-    _ = parser.add_argument("--no-dirty", action="store_true", help="skip dirty OHLCV and tick files")
+    _ = parser.add_argument(
+        "--no-dirty",
+        action="store_true",
+        help="skip dirty OHLCV and tick files",
+    )
     _ = parser.add_argument(
         "--no-unexpected",
         action="store_true",
@@ -247,7 +246,7 @@ def count_weekdays(start: date, end: date) -> int:
     total = 0
     current = start
     while current <= end:
-        total += int(current.weekday() < 5)
+        total += int(current.weekday() < calendar.SATURDAY)
         current += timedelta(days=1)
     if total < 1:
         raise ValueError(f"Date range {start.isoformat()}..{end.isoformat()} has no trading days.")
@@ -266,12 +265,13 @@ def shift_months(value: date, months: int) -> date:
 def _bounded_start(floor: date, requested_start: date | None, requested_end: date | None) -> date:
     if requested_start is not None:
         return requested_start
+    return _default_start(floor, requested_end)
+
+
+def _default_start(floor: date, requested_end: date | None) -> date:
     if requested_end is None:
         return floor
-    quarter_start = shift_months(requested_end, -QUARTER_MONTHS)
-    if quarter_start > floor:
-        return quarter_start
-    return floor
+    return max(floor, shift_months(requested_end, -QUARTER_MONTHS))
 
 
 def _explicit_days(days: int) -> int:
@@ -296,9 +296,7 @@ def generation_start(
     floor = stored_start
     file_latest = latest_symbol_date(output_dir, symbols)
     if file_latest is not None:
-        after_files = next_weekday_after(file_latest)
-        if after_files > floor:
-            floor = after_files
+        floor = max(floor, next_weekday_after(file_latest))
     if requested is not None and requested < floor:
         raise ValueError(
             f"Start date {requested.isoformat()} overlaps generated files or stored data. "
@@ -328,7 +326,7 @@ def write_listings(listings: Sequence[Mapping[str, str]], options: WriteOptions)
     output_dir = options.output_dir
     output_dir.mkdir(parents=True, exist_ok=True)
     counts: dict[str, int] = {}
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     _emit(output_dir, stamp, rows, options, counts)
     if rows:
         end = date.fromisoformat(str(rows[-1]["date"]))
@@ -492,13 +490,18 @@ def _load_watermark(output_dir: Path) -> dict[str, str]:
     path = output_dir / WATERMARK_NAME
     if not path.exists():
         return {}
-    loaded: object = json.loads(path.read_text(encoding="utf-8"))
+    return _symbol_dates(json.loads(path.read_text(encoding="utf-8")))
+
+
+def _symbol_dates(loaded: object) -> dict[str, str]:
     if not isinstance(loaded, dict):
         return {}
     symbols = loaded.get("symbols")
     if not isinstance(symbols, dict):
         return {}
-    return {str(key).upper(): str(value) for key, value in symbols.items() if isinstance(value, str)}
+    return {
+        str(key).upper(): str(value) for key, value in symbols.items() if isinstance(value, str)
+    }
 
 
 def _later(left: date | None, right: date | None) -> date | None:
@@ -543,18 +546,16 @@ def run(argv: list[str] | None = None) -> int:
 
 
 def _load_plan(args: Args, requested: date | None) -> _Ready:
-    from apps.accounts.access import NotAuthenticated, authenticate_access_token
     from apps.portfolios.generation import (
         PortfolioGenerationError,
         listing_record,
-        prepare_portfolio_generation,
+        prepare_named_portfolio,
     )
 
     try:
-        owner = authenticate_access_token(args.access_token)
         _seed_catalog()
-        plan = prepare_portfolio_generation(owner, args.portfolio, args.instruments, requested)
-    except (NotAuthenticated, PortfolioGenerationError) as exc:
+        plan = prepare_named_portfolio(args.portfolio, args.instruments, requested)
+    except PortfolioGenerationError as exc:
         raise ValueError(str(exc)) from exc
     return _Ready(
         username=plan.username,

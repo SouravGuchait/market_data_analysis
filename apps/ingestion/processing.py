@@ -11,6 +11,7 @@ from django.db.models import Sum
 from django.utils import timezone
 
 from apps.ingestion.converters.types import ConversionManifest, ConversionRejection
+from apps.ingestion.deadlock import retry_on_deadlock
 from apps.ingestion.models import (
     BatchStatus,
     DataType,
@@ -160,7 +161,11 @@ def persist_processed_chunk(
     batch_number: int,
     chunk: ProcessedChunk,
 ) -> None:
-    """Persist one validated chunk and write its checkpoint."""
+    """Persist one validated chunk and write its checkpoint.
+
+    A MySQL deadlock retries the whole chunk transaction. Retrying the insert
+    alone would run on the transaction MySQL already aborted.
+    """
 
     if batch_is_completed(ingestion, batch_number):
         logger.info(
@@ -168,11 +173,13 @@ def persist_processed_chunk(
             extra={"ingestion_id": str(ingestion.pk), "batch_number": batch_number},
         )
         return
+    retry_on_deadlock(lambda: _commit_chunk(ingestion, batch_number, chunk))
 
+
+def _commit_chunk(ingestion: Ingestion, batch_number: int, chunk: ProcessedChunk) -> None:
     combined = _merge_frames(chunk.valid_df, chunk.rejected_df, chunk.duplicate_df)
     start_row, end_row = _row_bounds(combined)
     rows_read = len(combined)
-
     with transaction.atomic():
         inserted, db_duplicates, conflict_df = _persist_valid(chunk.valid_df, ingestion)
         rejected_frame = _merge_frames(chunk.rejected_df, conflict_df)

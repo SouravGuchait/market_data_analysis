@@ -19,6 +19,8 @@ from apps.market_data.models import DailyOHLCV, Trade
 from apps.portfolios.generation import (
     MissingExchange,
     OverlappingStart,
+    PortfolioGenerationError,
+    prepare_named_portfolio,
     prepare_portfolio_generation,
 )
 from apps.portfolios.models import Portfolio, PortfolioInstrument
@@ -28,7 +30,6 @@ from scripts.generate_portfolio_market_data import (
     count_weekdays,
     generation_start,
     resolve_window,
-    run,
     shift_months,
     write_listings,
 )
@@ -139,9 +140,26 @@ def test_missing_exchange(user) -> None:
         prepare_portfolio_generation(_owner(user), "Core book", 1, None)
 
 
-def test_cli_without_access_token_is_not_authenticated() -> None:
-    with pytest.raises(ValueError, match="not authenticated"):
-        run(["--access-token", "", "--portfolio", "Core book", "--instruments", "1", "--no-dirty"])
+@pytest.mark.django_db
+def test_named_portfolio_uses_the_existing_row(user, generator_exchanges: None) -> None:
+    Portfolio.objects.create(owner=user, name="Legal Asset", description="", status="active")
+
+    plan = prepare_named_portfolio("legal asset", 1, None)
+
+    assert plan.username == "alice"
+    assert plan.portfolio_name == "Legal Asset"
+    assert Portfolio.objects.filter(name="Legal Asset").count() == 1
+
+
+@pytest.mark.django_db
+def test_named_portfolio_rejects_a_missing_or_duplicate_name(user, other_user) -> None:
+    with pytest.raises(PortfolioGenerationError, match="was not found"):
+        prepare_named_portfolio("Legal Asset", 1, None)
+
+    Portfolio.objects.create(owner=user, name="Legal Asset", description="", status="active")
+    Portfolio.objects.create(owner=other_user, name="Legal Asset", description="", status="active")
+    with pytest.raises(PortfolioGenerationError, match="more than one"):
+        prepare_named_portfolio("Legal Asset", 1, None)
 
 
 @pytest.mark.django_db

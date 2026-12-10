@@ -1,7 +1,7 @@
-"""Prepare portfolio instruments for one authenticated user.
+"""Prepare portfolio instruments for a named portfolio.
 
-Instruments are shared master data. Ownership is the portfolio membership,
-which is created for the user resolved from a JWT access token.
+Instruments are shared master data. Ownership stays on the portfolio row.
+The file generator selects that row by name and does not authenticate.
 """
 
 from __future__ import annotations
@@ -98,6 +98,23 @@ def listing_record(item: OwnedListing) -> dict[str, str]:
     }
 
 
+def prepare_named_portfolio(
+    portfolio_name: str,
+    instrument_count: int,
+    requested_start: date | None,
+) -> PortfolioGenerationPlan:
+    """Load one portfolio by name and return its generation plan.
+
+    The name match is case-insensitive. A missing name or two rows with the
+    same name stops the run. Listings are still stored on that portfolio.
+    """
+
+    portfolio = _portfolio_by_name(portfolio_name)
+    return prepare_portfolio_generation(
+        portfolio.owner, portfolio.name, instrument_count, requested_start
+    )
+
+
 def prepare_portfolio_generation(
     owner: AbstractBaseUser,
     portfolio_name: str,
@@ -106,7 +123,7 @@ def prepare_portfolio_generation(
 ) -> PortfolioGenerationPlan:
     """Create the portfolio if needed and return exactly `instrument_count` listings.
 
-    `owner` is the user already authenticated from an access token. Existing
+    `owner` is the user this run is writing for. Existing
     active memberships are reused. Missing memberships are filled with new
     listings that do not repeat an exchange and symbol pair. A smaller count
     uses the earliest memberships and leaves the extra rows in place.
@@ -123,6 +140,18 @@ def prepare_portfolio_generation(
         listings=[_listing(item) for item in instruments],
         start_date=_start_date(instruments, requested_start),
     )
+
+
+def _portfolio_by_name(name: str) -> Portfolio:
+    cleaned = name.strip()
+    if not cleaned:
+        raise ValueError("--portfolio name is required.")
+    matches = list(Portfolio.objects.filter(name__iexact=cleaned).order_by("created_at")[:2])
+    if not matches:
+        raise PortfolioGenerationError(f"Portfolio {cleaned} was not found.")
+    if len(matches) > 1:
+        raise PortfolioGenerationError(f"Portfolio name {cleaned} matches more than one row.")
+    return matches[0]
 
 
 def _portfolio(owner: AbstractBaseUser, name: str) -> Portfolio:
